@@ -1,7 +1,7 @@
-const DEFAULT_OWNER = "yellowmoss";
-const DEFAULT_REPO = "minimal-worker-log";
-const DEFAULT_BRANCH = "main";
-const DEFAULT_LOG_PATH = "inbox.log";
+const GITHUB_OWNER = "yellowmoss";
+const GITHUB_REPO = "minimal-worker-log";
+const GITHUB_BRANCH = "main";
+const LOG_PATH = "inbox.log";
 
 export default {
   async fetch(request, env) {
@@ -16,7 +16,6 @@ export default {
     const form = await request.formData();
     const password = String(form.get("password") || "");
     const message = String(form.get("message") || "").trim();
-    const logPath = env.LOG_PATH || DEFAULT_LOG_PATH;
 
     if (!message) {
       return renderPage(request, env, "Message is required.", 400);
@@ -28,10 +27,6 @@ export default {
       return renderPage(request, env, "Invalid credentials.", 401);
     }
 
-    const owner = env.GITHUB_OWNER || DEFAULT_OWNER;
-    const repo = env.GITHUB_REPO || DEFAULT_REPO;
-    const branch = env.GITHUB_BRANCH || DEFAULT_BRANCH;
-
     const ghHeaders = {
       Authorization: `Bearer ${env.GITHUB_PAT}`,
       Accept: "application/vnd.github+json",
@@ -40,12 +35,12 @@ export default {
     };
 
     // 2. Append to the private repo's log file (retry once on SHA conflict)
-    const url = `https://api.github.com/repos/${owner}/${repo}/contents/${encodePath(logPath)}`;
+    const url = `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/contents/${encodePath(LOG_PATH)}`;
     const line = `[${new Date().toISOString()}] (${role}) ${message}\n`;
 
     let lastErr = "";
     for (let attempt = 0; attempt < 2; attempt++) {
-      const getRes = await fetch(`${url}?ref=${encodeURIComponent(branch)}`, {
+      const getRes = await fetch(`${url}?ref=${encodeURIComponent(GITHUB_BRANCH)}`, {
         headers: ghHeaders,
       });
 
@@ -71,7 +66,7 @@ export default {
         body: JSON.stringify({
           message: `Append ${role} note`,
           content: b64,
-          branch,
+          branch: GITHUB_BRANCH,
           ...(sha ? { sha } : {}),
         }),
       });
@@ -91,16 +86,11 @@ export default {
 };
 
 function encodePath(path) {
-  return path
-    .split("/")
-    .filter(Boolean)
-    .map(encodeURIComponent)
-    .join("/");
+  return path.split("/").filter(Boolean).map(encodeURIComponent).join("/");
 }
 
 function decodeBase64Utf8(b64) {
-  const clean = (b64 || "").replace(/\n/g, "");
-  const bin = atob(clean);
+  const bin = atob((b64 || "").replace(/\n/g, ""));
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   return new TextDecoder().decode(bytes);
@@ -131,15 +121,12 @@ function escapeHtml(str) {
 }
 
 async function renderPage(request, env, status = "", httpStatus = 200) {
-  const assetUrl = new URL("/index.html", request.url);
-  const assetRes = await env.ASSETS.fetch(new Request(assetUrl));
+  const assetRes = await env.ASSETS.fetch(new Request(new URL("/index.html", request.url)));
   const template = await assetRes.text();
-
   const html = render(template, {
     STATUS: status ? escapeHtml(status) : "",
-    LOG_PATH: escapeHtml(env.LOG_PATH || DEFAULT_LOG_PATH),
+    LOG_PATH: escapeHtml(LOG_PATH),
   });
-
   return new Response(html, {
     status: httpStatus,
     headers: { "Content-Type": "text/html; charset=utf-8" },
