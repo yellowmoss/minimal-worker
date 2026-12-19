@@ -1,0 +1,14 @@
+name = "minimal-worker"
+main = "index.js"
+compatibility_date = "2026-12-01"
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = ["/"]
+
+[vars]
+GITHUB_OWNER = "yellowmoss"
+GITHUB_REPO = "minimal-worker-log"
+GITHUB_BRANCH = "main"
+LOG_PATH = "inbox.log"
