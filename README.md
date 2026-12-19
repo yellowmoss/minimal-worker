@@ -1,3 +1,3 @@
 # minimal-worker
 
-minimal worker 
+Minimal worker 
