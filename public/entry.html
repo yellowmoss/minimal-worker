@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<html lang="en">
+<body style="font-family:sans-serif;max-width:460px;margin:40px auto">
+  <p><a href="/log/logout">logout</a> ({{ROLE}})</p>
+  <p>{{STATUS}}</p>
+  <form method="POST" action="{{ACTION}}">
+    <label for="entry">add log entry</label><br><br>
+    <input id="entry" type="text" name="message" placeholder="Log entry for {{LOG_PATH}}..." required style="width:100%" /><br><br>
+    <button type="submit">Submit</button>
+  </form>
+</body>
+</html>
