@@ -97,6 +97,33 @@ export default {
       return renderEntry(request, env, role, "Note created.", 200);
     }
 
+    if (path === "/log/delete") {
+      const session = await readSession(request, env);
+      if (!session) return Response.redirect(new URL("/log/index", request.url), 303);
+
+      const id = String(url.searchParams.get("id") || "").trim().toLowerCase();
+      if (!/^[0-9a-z]{8}$/.test(id)) return new Response("Invalid note id", { status: 400 });
+
+      const found = await findNoteById(env, id);
+      if (!found) return new Response("Note not found", { status: 404 });
+
+      const canEdit = session.role === "admin" || found.note.author === session.role;
+      if (!canEdit) return new Response("Forbidden", { status: 403 });
+
+      if (request.method === "GET") {
+        return renderDeleteConfirm(request, env, session.role, found.note);
+      }
+
+      if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
+
+      const del = await deleteFile(env, found.path, found.sha, `Delete note ${id} by ${session.role}`);
+      if (!del.ok) {
+        return renderDeleteConfirm(request, env, session.role, found.note, del.error, 409);
+      }
+
+      return Response.redirect(new URL("/log/notes", request.url), 303);
+    }
+
     if (path === "/log/note") {
       const session = await readSession(request, env);
       if (!session) return Response.redirect(new URL("/log/index", request.url), 303);
@@ -115,7 +142,7 @@ export default {
 
       if (request.method === "GET") {
         return canEdit
-          ? renderEditTitle(request, env, session.role, found.note)
+          ? renderEditNote(request, env, session.role, found.note)
           : renderViewNote(request, env, session.role, found.note);
       }
 
@@ -124,16 +151,28 @@ export default {
 
       const form = await request.formData();
       const nextTitle = String(form.get("title") || "").trim();
-      if (!nextTitle) {
-        return renderEditTitle(request, env, session.role, found.note, "Title is required.", 400);
+      const nextDate = String(form.get("date") || "").trim();
+      const nextPrivate = form.get("private") === "1" || form.get("private") === "true";
+
+      if (!nextTitle || !/^\d{4}-\d{2}-\d{2}$/.test(nextDate)) {
+        return renderEditNote(request, env, session.role, found.note, "Title and valid YYYY-MM-DD date are required.", 400);
       }
 
-      const updated = { ...found.note, title: nextTitle };
-      const put = await putJsonFile(env, found.path, updated, found.sha, `Update title for note ${id}`);
-      if (!put.ok) {
-        return renderEditTitle(request, env, session.role, found.note, put.error, 409);
+      // Immutable fields (id, author, body) stay verbatim from disk
+      const updated = { ...found.note, title: nextTitle, date: nextDate, private: nextPrivate };
+      const nextPath = `${NOTES_DIR}/${nextDate}-${id}.json`;
+
+      if (nextPath === found.path) {
+        const put = await putJsonFile(env, found.path, updated, found.sha, `Update note ${id}`);
+        if (!put.ok) return renderEditNote(request, env, session.role, found.note, put.error, 409);
+      } else {
+        const putNew = await putJsonFile(env, nextPath, updated, null, `Move note ${id} to ${nextDate}`);
+        if (!putNew.ok) return renderEditNote(request, env, session.role, found.note, putNew.error, 409);
+        const delOld = await deleteFile(env, found.path, found.sha, `Remove old path for note ${id}`);
+        if (!delOld.ok) return renderEditNote(request, env, session.role, updated, delOld.error, 500);
       }
-      return renderEditTitle(request, env, session.role, updated, "Title updated.", 200);
+
+      return renderEditNote(request, env, session.role, updated, "Note updated.", 200);
     }
 
     return new Response("Not found", { status: 404 });
@@ -187,7 +226,7 @@ function formatNoteLinks(notes, role) {
       const meta = `${escapeHtml(n.date)} | <code>${escapeHtml(n.id)}</code> | ${escapeHtml(n.author)} | ${privTag} | ${escapeHtml(n.title)}`;
 
       if (!canView) return `<li>[hidden] ${meta}</li>`;
-      const mode = canEdit ? "edit title" : "view";
+      const mode = canEdit ? "edit" : "view";
       return `<li><a href="/log/note?id=${encodeURIComponent(n.id)}">[${mode}] ${meta}</a></li>`;
     })
     .join("\n");
@@ -271,6 +310,17 @@ async function putJsonFile(env, path, obj, sha, message) {
     }),
   });
   if (!res.ok) return { ok: false, error: `GitHub write error (${res.status}): ${await res.text()}` };
+  return { ok: true };
+}
+
+async function deleteFile(env, path, sha, message) {
+  const url = `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/contents/${encodePath(path)}`;
+  const res = await fetch(url, {
+    method: "DELETE",
+    headers: { ...githubHeaders(env), "Content-Type": "application/json" },
+    body: JSON.stringify({ message, sha, branch: GITHUB_BRANCH }),
+  });
+  if (!res.ok) return { ok: false, error: `GitHub delete error (${res.status}): ${await res.text()}` };
   return { ok: true };
 }
 
@@ -373,12 +423,32 @@ async function renderViewNote(request, env, role, note) {
   return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8" } });
 }
 
-async function renderEditTitle(request, env, role, note, status = "", httpStatus = 200) {
+async function renderEditNote(request, env, role, note, status = "", httpStatus = 200) {
   const tpl = await loadTemplate(
     request,
     env,
-    "/edit_title.html",
-    `{{NAV}}<p>{{STATUS}}</p><form method="POST" action="/log/note?id={{ID}}"><input name="title" value="{{TITLE}}" required /><button type="submit">Save title</button></form><pre>{{BODY}}</pre>`
+    "/edit_note.html",
+    `{{NAV}}<p>{{STATUS}}</p><p>UUID: <code>{{ID}}</code></p><form method="GET" action="/log/delete"><input type="hidden" name="id" value="{{ID}}" /><button type="submit">delete</button></form><form method="POST" action="/log/note?id={{ID}}"><input name="title" value="{{TITLE}}" required /><input name="date" value="{{DATE}}" required /><label><input type="checkbox" name="private" value="1" {{PRIVATE_CHECKED}} /> private</label><button type="submit">Save changes</button></form><pre>{{BODY}}</pre>`
+  );
+  const html = render(tpl, {
+    NAV: navHtml(role),
+    ID: escapeHtml(note.id),
+    DATE: escapeHtml(note.date),
+    AUTHOR: escapeHtml(note.author),
+    PRIVATE_CHECKED: note.private ? "checked" : "",
+    TITLE: escapeHtml(note.title),
+    BODY: escapeHtml(note.body),
+    STATUS: status ? escapeHtml(status) : "",
+  });
+  return new Response(html, { status: httpStatus, headers: { "Content-Type": "text/html; charset=utf-8" } });
+}
+
+async function renderDeleteConfirm(request, env, role, note, status = "", httpStatus = 200) {
+  const tpl = await loadTemplate(
+    request,
+    env,
+    "/delete_confirm.html",
+    `{{NAV}}<h1>Delete note?</h1><p>{{STATUS}}</p><p>{{ID}} | {{DATE}} | {{AUTHOR}} | {{TITLE}}</p><form method="POST" action="/log/delete?id={{ID}}"><button type="submit">Yes, delete</button></form><a href="/log/notes">Cancel</a>`
   );
   const html = render(tpl, {
     NAV: navHtml(role),
@@ -387,7 +457,6 @@ async function renderEditTitle(request, env, role, note, status = "", httpStatus
     AUTHOR: escapeHtml(note.author),
     PRIVATE: note.private ? "true" : "false",
     TITLE: escapeHtml(note.title),
-    BODY: escapeHtml(note.body),
     STATUS: status ? escapeHtml(status) : "",
   });
   return new Response(html, { status: httpStatus, headers: { "Content-Type": "text/html; charset=utf-8" } });

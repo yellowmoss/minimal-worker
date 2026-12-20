@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="en">
+<body style="font-family:sans-serif;max-width:680px;margin:40px auto">
+  {{NAV}}
+  <h1>Delete note?</h1>
+  <p>{{STATUS}}</p>
+
+  <p><strong>UUID:</strong> <code>{{ID}}</code><br>
+     <strong>Date:</strong> {{DATE}}<br>
+     <strong>Author:</strong> {{AUTHOR}}<br>
+     <strong>Private:</strong> {{PRIVATE}}<br>
+     <strong>Title:</strong> {{TITLE}}</p>
+
+  <form method="POST" action="/log/delete?id={{ID}}" style="display:inline">
+    <button type="submit">Yes, delete</button>
+  </form>
+  <a href="/log/notes" style="margin-left:12px">Cancel</a>
+</body>
+</html>
