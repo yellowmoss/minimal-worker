@@ -316,6 +316,59 @@ export default {
       return renderLocationNew(request, env, session.role, "", "", `Location ${id} saved.`, 200);
     }
 
+    if (path === "/log/location/edit") {
+      const session = await readSession(request, env);
+      if (!session) return Response.redirect(new URL("/log/index", request.url), 303);
+
+      const id = String(url.searchParams.get("id") || "").trim().toLowerCase();
+      if (!/^[0-9a-z]{8}$/.test(id)) return new Response("Invalid location id", { status: 400 });
+
+      const noteIdParam = String(url.searchParams.get("note") || "").trim().toLowerCase();
+      const noteId = /^[0-9a-z]{8}$/.test(noteIdParam) ? noteIdParam : "";
+
+      const found = await findLocationById(env, id);
+      if (!found) return new Response("Location not found", { status: 404 });
+
+      if (request.method === "GET") {
+        return renderLocationEdit(request, env, session.role, found.location, noteId);
+      }
+
+      if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
+
+      const form = await request.formData();
+      const placename = String(form.get("placename") || "").trim() || null;
+      const wikidataId = normalizeWikidataId(form.get("wikidata_id"));
+      const parentWikidataId = normalizeWikidataId(form.get("parent_wikidata_id"));
+      const plusCode = String(form.get("plus_code") || "").trim() || null;
+      const lat = parseOptionalCoord(form.get("lat"));
+      const lon = parseOptionalCoord(form.get("lon"));
+
+      if (lat === "invalid" || lon === "invalid") {
+        return renderLocationEdit(request, env, session.role, found.location, noteId, "Invalid lat/lon value.", 400);
+      }
+
+      const updatedLoc = {
+        ...found.location,
+        id: found.location.id,
+        placename,
+        wikidata_id: wikidataId,
+        parent_wikidata_id: parentWikidataId,
+        plus_code: plusCode,
+        lat,
+        lon,
+      };
+
+      const putLoc = await putJsonFile(env, found.path, updatedLoc, found.sha, `Update location ${id}`);
+      if (!putLoc.ok) {
+        return renderLocationEdit(request, env, session.role, found.location, noteId, putLoc.error, 409);
+      }
+
+      if (noteId) {
+        return Response.redirect(new URL(`/log/note?id=${encodeURIComponent(noteId)}`, request.url), 303);
+      }
+      return renderLocationEdit(request, env, session.role, updatedLoc, "", "Location updated.", 200);
+    }
+
     if (path === "/log/notes") {
       const session = await readSession(request, env);
       if (!session) return Response.redirect(new URL("/log/index", request.url), 303);
@@ -484,6 +537,14 @@ async function listLocations(env) {
     })
   );
   return locs.filter(Boolean);
+}
+
+async function findLocationById(env, id) {
+  const cleanId = String(id || "").trim().toLowerCase();
+  if (!/^[0-9a-z]{8}$/.test(cleanId)) return null;
+  const path = `${LOCATIONS_DIR}/${cleanId}.json`;
+  const file = await getJsonFile(env, path);
+  return file.exists ? { path, sha: file.sha, location: file.note } : null;
 }
 
 async function findLocationByWikidataId(env, wikidataId) {
@@ -757,6 +818,23 @@ async function renderLocationNew(
   return new Response(html, { status: httpStatus, headers: { "Content-Type": "text/html; charset=utf-8" } });
 }
 
+async function renderLocationEdit(request, env, role, loc, noteId = "", status = "", httpStatus = 200) {
+  const tpl = await loadTemplate(request, env, "/location_edit.html", "");
+  const html = render(tpl, {
+    TOP_BAR: topBarHtml(role),
+    ID: escapeHtml(loc.id),
+    PLACENAME: escapeHtml(loc.placename ?? ""),
+    WIKIDATA_ID: escapeHtml(loc.wikidata_id ?? ""),
+    PARENT_WIKIDATA_ID: escapeHtml(loc.parent_wikidata_id ?? ""),
+    PLUS_CODE: escapeHtml(loc.plus_code ?? ""),
+    LAT: loc.lat === null || loc.lat === undefined ? "" : escapeHtml(String(loc.lat)),
+    LON: loc.lon === null || loc.lon === undefined ? "" : escapeHtml(String(loc.lon)),
+    RETURN_QUERY: noteId ? `&note=${encodeURIComponent(noteId)}` : "",
+    STATUS: status ? escapeHtml(status) : "",
+  });
+  return new Response(html, { status: httpStatus, headers: { "Content-Type": "text/html; charset=utf-8" } });
+}
+
 async function renderNotesList(request, env, role, heading, assetPath, notes) {
   const tpl = await loadTemplate(request, env, assetPath, "");
   const html = render(tpl, {
@@ -784,13 +862,23 @@ async function renderViewNote(request, env, role, note) {
 
 async function renderEditNote(request, env, role, note, status = "", httpStatus = 200) {
   const tpl = await loadTemplate(request, env, "/edit_note.html", "");
+  const hasLocation = Boolean(note.location_id);
+  const encodedNoteId = encodeURIComponent(note.id);
+  const locationIdLine = hasLocation
+    ? `<code>${escapeHtml(note.location_id)}</code> <a href="/log/location/edit?id=${encodeURIComponent(note.location_id)}&note=${encodedNoteId}" style="margin-left:8px">edit</a>`
+    : `null <a href="/log/location/new?note=${encodedNoteId}" style="margin-left:8px">edit</a>`;
+  const wikidataActionLink = hasLocation
+    ? `<a href="/log/location/new?note=${encodedNoteId}" style="margin-left:10px">add new</a>`
+    : "";
+
   const html = render(tpl, {
     TOP_BAR: topBarHtml(role),
     ID: escapeHtml(note.id),
     DATE: escapeHtml(note.date),
     AUTHOR: escapeHtml(note.author),
-    LOCATION_ID: escapeHtml(note.location_id ?? "null"),
+    LOCATION_ID_LINE: locationIdLine,
     WIKIDATA_ID: escapeHtml(note.wikidata_id ?? ""),
+    WIKIDATA_ACTION_LINK: wikidataActionLink,
     PRIVATE_CHECKED: note.private ? "checked" : "",
     TITLE: escapeHtml(note.title),
     BODY: escapeHtml(note.body),

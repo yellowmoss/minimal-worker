@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<body style="font-family:sans-serif;max-width:680px;margin:40px auto">
+  {{TOP_BAR}}
+  <h1>Edit location</h1>
+  <p>{{STATUS}}</p>
+
+  <p><strong>Location UUID:</strong> <code>{{ID}}</code> (immutable)</p>
+
+  <form method="POST" action="/log/location/edit?id={{ID}}{{RETURN_QUERY}}">
+    <label for="placename">placename (optional)</label><br>
+    <input id="placename" type="text" name="placename" value="{{PLACENAME}}" style="width:100%" /><br><br>
+
+    <label for="wikidata_id">wikidata id (optional)</label><br>
+    <input id="wikidata_id" type="text" name="wikidata_id" value="{{WIKIDATA_ID}}" placeholder="e.g. Q12345" style="width:100%" /><br><br>
+
+    <label for="parent_wikidata_id">parent wikidata id (optional)</label><br>
+    <input id="parent_wikidata_id" type="text" name="parent_wikidata_id" value="{{PARENT_WIKIDATA_ID}}" placeholder="e.g. Q1342" style="width:100%" /><br><br>
+
+    <label for="plus_code">Google Plus Code (optional)</label><br>
+    <input id="plus_code" type="text" name="plus_code" value="{{PLUS_CODE}}" style="width:100%" /><br><br>
+
+    <label for="lat">lat (optional)</label><br>
+    <input id="lat" type="text" name="lat" value="{{LAT}}" inputmode="decimal" style="width:100%" /><br><br>
+
+    <label for="lon">lon (optional)</label><br>
+    <input id="lon" type="text" name="lon" value="{{LON}}" inputmode="decimal" style="width:100%" /><br><br>
+
+    <button type="submit">Save location</button>
+  </form>
+</body>
+</html>
