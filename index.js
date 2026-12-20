@@ -533,11 +533,14 @@ export default {
       if (!canView) return new Response("Forbidden", { status: 403 });
 
       const canEdit = session.role === "admin" || found.note.author === session.role;
+      const zoomMode = url.searchParams.get("zoom") === "1";
 
       if (request.method === "GET") {
         if (!canEdit) return renderViewNote(request, env, session.role, found.note);
-        const loc = found.note.location_id ? await findLocationById(env, found.note.location_id) : null;
-        return renderEditNote(request, env, session.role, found.note, loc?.location || null);
+        const locEntry = found.note.location_id ? await findLocationById(env, found.note.location_id) : null;
+        return renderEditNote(request, env, session.role, found.note, locEntry?.location || null, {
+          zoomMode,
+        });
       }
 
       if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
@@ -547,39 +550,195 @@ export default {
       const nextTitle = String(form.get("title") || "").trim();
       const nextDate = String(form.get("date") || "").trim();
       const nextPrivate = form.get("private") === "1" || form.get("private") === "true";
+      const isZoomSubmit = form.get("zoom_mode") === "1";
 
-      const loc = found.note.location_id ? await findLocationById(env, found.note.location_id) : null;
+      const locEntry = found.note.location_id ? await findLocationById(env, found.note.location_id) : null;
+      const existingLoc = locEntry?.location || null;
 
       if (!nextTitle || !/^\d{4}-\d{2}-\d{2}$/.test(nextDate)) {
-        return renderEditNote(request, env, session.role, found.note, loc?.location || null, "Title and valid YYYY-MM-DD date are required.", 400);
+        return renderEditNote(request, env, session.role, found.note, existingLoc, {
+          zoomMode: isZoomSubmit || zoomMode,
+          status: "Title and valid YYYY-MM-DD date are required.",
+          httpStatus: 400,
+        });
+      }
+
+      let nextWikidataId = normalizeWikidataId(form.get("wikidata_id"));
+      let nextParentWikidataId = existingLoc?.parent_wikidata_id ?? null;
+      let nextPlacename = existingLoc?.placename ?? null;
+      let nextLat = existingLoc?.lat ?? null;
+      let nextLon = existingLoc?.lon ?? null;
+      let nextPlusCode = existingLoc?.plus_code ?? null;
+      let nextLocationId = found.note.location_id ?? null;
+
+      if (isZoomSubmit) {
+        const shiftedParent =
+          normalizeWikidataId(form.get("parent_wikidata_id")) ||
+          normalizeWikidataId(existingLoc?.wikidata_id) ||
+          normalizeWikidataId(found.note.wikidata_id) ||
+          null;
+        const parsedLat = parseOptionalCoord(form.get("lat"));
+        const parsedLon = parseOptionalCoord(form.get("lon"));
+        const parsedPlacename = String(form.get("placename") || "").trim() || null;
+        const parsedPlusCode = String(form.get("plus_code") || "").trim() || null;
+
+        if (parsedLat === "invalid" || parsedLon === "invalid") {
+          return renderEditNote(request, env, session.role, found.note, existingLoc, {
+            zoomMode: true,
+            status: "Invalid lat/lon value.",
+            httpStatus: 400,
+          });
+        }
+
+        nextWikidataId = null;
+        nextParentWikidataId = shiftedParent;
+        nextPlacename = parsedPlacename;
+        nextLat = parsedLat;
+        nextLon = parsedLon;
+        nextPlusCode = parsedPlusCode;
+
+        const targetLocId = existingLoc?.id || generateBase36Id(8);
+        const locObj = {
+          id: targetLocId,
+          placename: nextPlacename,
+          wikidata_id: null,
+          parent_wikidata_id: nextParentWikidataId,
+          plus_code: nextPlusCode,
+          lat: nextLat,
+          lon: nextLon,
+          created_by: existingLoc?.created_by || session.role,
+        };
+        const putLoc = await putJsonFile(
+          env,
+          `${LOCATIONS_DIR}/${targetLocId}.json`,
+          locObj,
+          existingLoc ? locEntry.sha : null,
+          `Zoom in location ${targetLocId} for note ${id}`
+        );
+        if (!putLoc.ok) {
+          return renderEditNote(request, env, session.role, found.note, existingLoc, {
+            zoomMode: true,
+            status: putLoc.error,
+            httpStatus: 500,
+          });
+        }
+        nextLocationId = targetLocId;
+      } else {
+        const storedWikidataId = normalizeWikidataId(existingLoc?.wikidata_id ?? found.note.wikidata_id);
+        const hasResolvedWikidata = Boolean(
+          existingLoc &&
+            nextWikidataId !== null &&
+            storedWikidataId === nextWikidataId &&
+            existingLoc.placename &&
+            existingLoc.lat !== null &&
+            existingLoc.lon !== null
+        );
+
+        const submittedPlacename = String(form.get("placename") || "").trim();
+        if (nextWikidataId && existingLoc?.wikidata_id && submittedPlacename) {
+          nextPlacename = submittedPlacename;
+        }
+
+        if (nextWikidataId && !hasResolvedWikidata) {
+          const wd = await fetchWikidataLocation(nextWikidataId);
+          if (!wd.ok) {
+            return renderEditNote(request, env, session.role, found.note, existingLoc, {
+              status: wd.error,
+              httpStatus: 502,
+            });
+          }
+          nextPlacename = wd.placename;
+          nextLat = wd.lat;
+          nextLon = wd.lon;
+
+          const targetLocId = existingLoc?.id || generateBase36Id(8);
+          const locObj = {
+            id: targetLocId,
+            placename: nextPlacename,
+            wikidata_id: nextWikidataId,
+            parent_wikidata_id: nextParentWikidataId,
+            plus_code: nextPlusCode,
+            lat: nextLat,
+            lon: nextLon,
+            created_by: existingLoc?.created_by || session.role,
+          };
+          const putLoc = await putJsonFile(
+            env,
+            `${LOCATIONS_DIR}/${targetLocId}.json`,
+            locObj,
+            existingLoc ? locEntry.sha : null,
+            `Sync location ${targetLocId} from ${nextWikidataId}`
+          );
+          if (!putLoc.ok) {
+            return renderEditNote(request, env, session.role, found.note, existingLoc, {
+              status: putLoc.error,
+              httpStatus: 500,
+            });
+          }
+          nextLocationId = targetLocId;
+        } else if (existingLoc && submittedPlacename && submittedPlacename !== existingLoc.placename) {
+          const locObj = {
+            ...existingLoc,
+            placename: submittedPlacename,
+          };
+          const putLoc = await putJsonFile(
+            env,
+            locEntry.path,
+            locObj,
+            locEntry.sha,
+            `Update placename for location ${existingLoc.id}`
+          );
+          if (!putLoc.ok) {
+            return renderEditNote(request, env, session.role, found.note, existingLoc, {
+              status: putLoc.error,
+              httpStatus: 409,
+            });
+          }
+          nextPlacename = submittedPlacename;
+        }
       }
 
       // Immutable fields (id, author, body) stay verbatim from disk
-      const updated = {
+      const updatedNote = {
         ...found.note,
         title: nextTitle,
         date: nextDate,
         private: nextPrivate,
+        wikidata_id: nextWikidataId,
+        location_id: nextLocationId,
       };
       const nextPath = `${NOTES_DIR}/${nextDate}-${id}.json`;
 
       if (nextPath === found.path) {
-        const put = await putJsonFile(env, found.path, updated, found.sha, `Update note ${id}`);
+        const put = await putJsonFile(env, found.path, updatedNote, found.sha, `Update note ${id}`);
         if (!put.ok) {
-          return renderEditNote(request, env, session.role, found.note, loc?.location || null, put.error, 409);
+          return renderEditNote(request, env, session.role, found.note, existingLoc, {
+            status: put.error,
+            httpStatus: 409,
+          });
         }
       } else {
-        const putNew = await putJsonFile(env, nextPath, updated, null, `Move note ${id} to ${nextDate}`);
+        const putNew = await putJsonFile(env, nextPath, updatedNote, null, `Move note ${id} to ${nextDate}`);
         if (!putNew.ok) {
-          return renderEditNote(request, env, session.role, found.note, loc?.location || null, putNew.error, 409);
+          return renderEditNote(request, env, session.role, found.note, existingLoc, {
+            status: putNew.error,
+            httpStatus: 409,
+          });
         }
         const delOld = await deleteFile(env, found.path, found.sha, `Remove old path for note ${id}`);
         if (!delOld.ok) {
-          return renderEditNote(request, env, session.role, updated, loc?.location || null, delOld.error, 500);
+          return renderEditNote(request, env, session.role, updatedNote, existingLoc, {
+            status: delOld.error,
+            httpStatus: 500,
+          });
         }
       }
 
-      return renderEditNote(request, env, session.role, updated, loc?.location || null, "Note updated.", 200);
+      const refreshedLoc = nextLocationId ? (await findLocationById(env, nextLocationId))?.location || null : null;
+      return renderEditNote(request, env, session.role, updatedNote, refreshedLoc, {
+        status: "Note updated.",
+        httpStatus: 200,
+      });
     }
 
     return new Response("Not found", { status: 404 });
@@ -672,7 +831,6 @@ function formatLocationLine(note) {
   }
   return `null <a href="/log/location/wikidata?note=${encodedNoteId}" style="margin-left:8px">add</a>`;
 }
-
 
 function formatNoteLinks(notes, role) {
   if (!notes.length) return "<li>No notes.</li>";
@@ -966,15 +1124,52 @@ async function renderViewNote(request, env, role, note) {
   return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8" } });
 }
 
-async function renderEditNote(request, env, role, note, loc = null, status = "", httpStatus = 200) {
+async function renderEditNote(request, env, role, note, loc = null, opts = {}) {
+  const { zoomMode = false, status = "", httpStatus = 200 } = opts;
   const tpl = await loadTemplate(request, env, "/edit_note.html", "");
+  const currentWikidataId = loc?.wikidata_id ?? note.wikidata_id ?? "";
+  const hasWikidata = Boolean(currentWikidataId);
+  const encodedId = encodeURIComponent(note.id);
+
+  let wikidataSection = `<p><strong>Placename:</strong> ${escapeHtml(loc?.placename ?? "null")}</p>`;
+  let zoomFields = "";
+
+  if (zoomMode) {
+    const parentVal = loc?.parent_wikidata_id ?? currentWikidataId;
+    wikidataSection = `<p><strong>Placename:</strong> ${escapeHtml(loc?.placename ?? "null")}</p>`;
+    zoomFields =
+      `<input type="hidden" name="zoom_mode" value="1" />` +
+      `<input type="hidden" name="wikidata_id" value="" />` +
+      `<label for="parent_wikidata_id">parent wikidata id</label><br>` +
+      `<input id="parent_wikidata_id" type="text" name="parent_wikidata_id" value="${escapeHtml(parentVal)}" style="width:100%" /><br><br>` +
+      `<label for="lat">lat</label><br>` +
+      `<input id="lat" type="text" name="lat" value="${escapeHtml(loc?.lat ?? "")}" inputmode="decimal" style="width:100%" /><br><br>` +
+      `<label for="lon">lon</label><br>` +
+      `<input id="lon" type="text" name="lon" value="${escapeHtml(loc?.lon ?? "")}" inputmode="decimal" style="width:100%" /><br><br>` +
+      `<label for="plus_code">Google Plus Code</label><br>` +
+      `<input id="plus_code" type="text" name="plus_code" value="${escapeHtml(loc?.plus_code ?? "")}" style="width:100%" /><br><br>`;
+  } else if (hasWikidata) {
+    wikidataSection =
+      `<label for="wikidata_id">wikidata id</label><br>` +
+      `<input id="wikidata_id" type="text" name="wikidata_id" value="${escapeHtml(currentWikidataId)}" style="width:70%" />` +
+      `<a href="/log/note?id=${encodedId}&zoom=1" style="margin-left:10px">zoom in</a><br><br>` +
+      `<label for="placename">placename (required)</label><br>` +
+      `<input id="placename" type="text" name="placename" value="${escapeHtml(loc?.placename ?? "")}" required style="width:100%" /><br><br>`;
+  } else {
+    wikidataSection =
+      `<p><strong>Placename:</strong> ${escapeHtml(loc?.placename ?? "null")}</p>` +
+      `<label for="wikidata_id">wikidata id</label><br>` +
+      `<input id="wikidata_id" type="text" name="wikidata_id" value="" placeholder="e.g. Q1342" style="width:100%" /><br><br>`;
+  }
+
   const html = render(tpl, {
     TOP_BAR: topBarHtml(role),
     ID: escapeHtml(note.id),
     DATE: escapeHtml(note.date),
     AUTHOR: escapeHtml(note.author),
     LOCATION_ID_LINE: formatLocationLine(note),
-    PLACENAME: escapeHtml(loc?.placename ?? "null"),
+    WIKIDATA_SECTION: wikidataSection,
+    ZOOM_FIELDS: zoomFields,
     PRIVATE_CHECKED: note.private ? "checked" : "",
     TITLE: escapeHtml(note.title),
     BODY: escapeHtml(note.body),

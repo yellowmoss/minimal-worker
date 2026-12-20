@@ -5,10 +5,8 @@
   <h1>Preview &amp; metadata</h1>
   <p>{{STATUS}}</p>
 
-  <p><strong>UUID:</strong> <code>{{ID}}</code> (immutable)<br>
-     <strong>Author:</strong> {{AUTHOR}} (immutable)<br>
-     <strong>Location ID:</strong> {{LOCATION_ID_LINE}}<br>
-     <strong>Placename:</strong> {{PLACENAME}}</p>
+  <p><strong>Author:</strong> {{AUTHOR}} (immutable)<br>
+     <strong>Location ID:</strong> {{LOCATION_ID_LINE}}</p>
 
   <form method="POST" action="/log/new/commit?id={{ID}}">
     <label for="title">title</label><br>
@@ -16,8 +14,6 @@
 
     <label for="date">date</label><br>
     <input id="date" type="text" name="date" value="{{DATE}}" pattern="\d{4}-\d{2}-\d{2}" required style="width:100%" /><br><br>
-
-    <label><input type="checkbox" name="private" value="1" {{PRIVATE_CHECKED}} /> private</label><br><br>
 
     <button type="submit">Submit note</button>
   </form>
@@ -29,3 +25,4 @@
   <pre style="white-space:pre-wrap;background:#f4f4f4;padding:12px;margin-top:20px">{{BODY}}</pre>
 </body>
 </html>
+
