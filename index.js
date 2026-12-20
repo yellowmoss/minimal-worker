@@ -46,6 +46,48 @@ export default {
       return renderLogin(request, env);
     }
 
+    if (path === "/log/admin" || path === "/log/user") {
+      const role = path === "/log/admin" ? "admin" : "user";
+      const session = await readSession(request, env);
+      if (!session || session.role !== role) {
+        return Response.redirect(new URL("/log/index", request.url), 303);
+      }
+      if (request.method !== "GET") return new Response("Method not allowed", { status: 405 });
+      return renderHome(request, env, role);
+    }
+
+    if (path === "/log/new") {
+      const session = await readSession(request, env);
+      if (!session) return Response.redirect(new URL("/log/index", request.url), 303);
+
+      if (request.method === "GET") {
+        return renderNewNote(request, env, session.role);
+      }
+
+      if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
+
+      const form = await request.formData();
+      const date = String(form.get("date") || "").trim();
+      const id = String(form.get("id") || "").trim().toLowerCase();
+      const isPrivate = form.get("private") === "1" || form.get("private") === "true";
+      const body = String(form.get("body") || "");
+
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^[0-9a-z]{8}$/.test(id) || !body.trim()) {
+        return renderNewNote(request, env, session.role, "Invalid date, 8-char base36 id, or body.", 400);
+      }
+
+      const note = { id, date, author: session.role, private: isPrivate, title: extractTitle(body), body };
+      const filePath = `${NOTES_DIR}/${date}-${id}.json`;
+      const existing = await getJsonFile(env, filePath);
+      if (existing.exists) {
+        return renderNewNote(request, env, session.role, "Note ID already exists.", 409);
+      }
+
+      const put = await putJsonFile(env, filePath, note, null, `Create note ${id} by ${session.role}`);
+      if (!put.ok) return renderNewNote(request, env, session.role, put.error, 500);
+      return renderNewNote(request, env, session.role, "Note created.", 200);
+    }
+
     if (path === "/log/notes") {
       const session = await readSession(request, env);
       if (!session) return Response.redirect(new URL("/log/index", request.url), 303);
@@ -60,41 +102,6 @@ export default {
       if (request.method !== "GET") return new Response("Method not allowed", { status: 405 });
       const notes = (await listNotes(env)).filter((n) => isWithinLastDays(n.date, 7));
       return renderNotesList(request, env, session.role, "Notes (last 7 days)", "/recent.html", notes);
-    }
-
-    if (path === "/log/admin" || path === "/log/user") {
-      const role = path === "/log/admin" ? "admin" : "user";
-      const session = await readSession(request, env);
-      if (!session || session.role !== role) {
-        return Response.redirect(new URL("/log/index", request.url), 303);
-      }
-
-      if (request.method === "GET") {
-        return renderEntry(request, env, role);
-      }
-
-      if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
-
-      const form = await request.formData();
-      const date = String(form.get("date") || "").trim();
-      const id = String(form.get("id") || "").trim().toLowerCase();
-      const isPrivate = form.get("private") === "1" || form.get("private") === "true";
-      const body = String(form.get("body") || "");
-
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^[0-9a-z]{8}$/.test(id) || !body.trim()) {
-        return renderEntry(request, env, role, "Invalid date, 8-char base36 id, or body.", 400);
-      }
-
-      const note = { id, date, author: role, private: isPrivate, title: extractTitle(body), body };
-      const filePath = `${NOTES_DIR}/${date}-${id}.json`;
-      const existing = await getJsonFile(env, filePath);
-      if (existing.exists) {
-        return renderEntry(request, env, role, "Note ID already exists.", 409);
-      }
-
-      const put = await putJsonFile(env, filePath, note, null, `Create note ${id} by ${role}`);
-      if (!put.ok) return renderEntry(request, env, role, put.error, 500);
-      return renderEntry(request, env, role, "Note created.", 200);
     }
 
     if (path === "/log/delete") {
@@ -158,7 +165,6 @@ export default {
         return renderEditNote(request, env, session.role, found.note, "Title and valid YYYY-MM-DD date are required.", 400);
       }
 
-      // Immutable fields (id, author, body) stay verbatim from disk
       const updated = { ...found.note, title: nextTitle, date: nextDate, private: nextPrivate };
       const nextPath = `${NOTES_DIR}/${nextDate}-${id}.json`;
 
@@ -179,13 +185,14 @@ export default {
   },
 };
 
-function navHtml(role) {
-  const addHref = role === "admin" ? "/log/admin" : "/log/user";
+function homeHref(role) {
+  return role === "admin" ? "/log/admin" : "/log/user";
+}
+
+function topBarHtml(role) {
   return (
-    `<p><a href="${addHref}">add note</a> | ` +
-    `<a href="/log/notes">view notes</a> | ` +
-    `<a href="/log/recent">last 7 days</a> | ` +
-    `<a href="/log/logout">logout</a> (${escapeHtml(role)})</p>`
+    `<p><a href="/log/logout">logout</a> (${escapeHtml(role)})<br>` +
+    `<a href="${homeHref(role)}">back</a></p>`
   );
 }
 
@@ -372,16 +379,29 @@ async function renderLogin(request, env, status = "", httpStatus = 200, clearCoo
   return new Response(html, { status: httpStatus, headers });
 }
 
-async function renderEntry(request, env, role, status = "", httpStatus = 200) {
+async function renderHome(request, env, role, status = "", httpStatus = 200) {
   const tpl = await loadTemplate(
     request,
     env,
-    "/entry.html",
-    `{{NAV}}<p>{{STATUS}}</p><form method="POST" action="{{ACTION}}"><input name="date" value="{{DEFAULT_DATE}}" required /><input name="id" value="{{DEFAULT_ID}}" readonly /><label><input type="checkbox" name="private" value="1" {{PRIVATE_CHECKED}} /> private</label><textarea name="body" required></textarea><button type="submit">Create note</button></form>`
+    "/home.html",
+    `<p><a href="/log/logout">logout</a> (${escapeHtml(role)})</p><p>{{STATUS}}</p><p><a href="/log/new">add note</a><br><a href="/log/notes">view notes</a><br><a href="/log/recent">last 7 days</a></p>`
   );
   const html = render(tpl, {
-    NAV: navHtml(role),
-    ACTION: role === "admin" ? "/log/admin" : "/log/user",
+    ROLE: escapeHtml(role),
+    STATUS: status ? escapeHtml(status) : "",
+  });
+  return new Response(html, { status: httpStatus, headers: { "Content-Type": "text/html; charset=utf-8" } });
+}
+
+async function renderNewNote(request, env, role, status = "", httpStatus = 200) {
+  const tpl = await loadTemplate(
+    request,
+    env,
+    "/new_note.html",
+    `{{TOP_BAR}}<p>{{STATUS}}</p><form method="POST" action="/log/new"><input name="date" value="{{DEFAULT_DATE}}" required /><input name="id" value="{{DEFAULT_ID}}" readonly /><label><input type="checkbox" name="private" value="1" {{PRIVATE_CHECKED}} /> private</label><textarea name="body" required></textarea><button type="submit">Create note</button></form>`
+  );
+  const html = render(tpl, {
+    TOP_BAR: topBarHtml(role),
     DEFAULT_DATE: escapeHtml(todayUtcDate()),
     DEFAULT_ID: escapeHtml(generateBase36Id(8)),
     PRIVATE_CHECKED: "checked",
@@ -395,10 +415,10 @@ async function renderNotesList(request, env, role, heading, assetPath, notes) {
     request,
     env,
     assetPath,
-    `{{NAV}}<h1>${escapeHtml(heading)}</h1><ul>{{NOTES_LIST}}</ul>`
+    `{{TOP_BAR}}<h1>${escapeHtml(heading)}</h1><ul>{{NOTES_LIST}}</ul>`
   );
   const html = render(tpl, {
-    NAV: navHtml(role),
+    TOP_BAR: topBarHtml(role),
     NOTES_LIST: formatNoteLinks(notes, role),
   });
   return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8" } });
@@ -409,10 +429,10 @@ async function renderViewNote(request, env, role, note) {
     request,
     env,
     "/view_note.html",
-    `{{NAV}}<h1>{{TITLE}}</h1><p>{{DATE}} | {{AUTHOR}} | private={{PRIVATE}}</p><pre>{{BODY}}</pre>`
+    `{{TOP_BAR}}<h1>{{TITLE}}</h1><p>{{DATE}} | {{AUTHOR}} | private={{PRIVATE}}</p><pre>{{BODY}}</pre>`
   );
   const html = render(tpl, {
-    NAV: navHtml(role),
+    TOP_BAR: topBarHtml(role),
     ID: escapeHtml(note.id),
     DATE: escapeHtml(note.date),
     AUTHOR: escapeHtml(note.author),
@@ -428,10 +448,10 @@ async function renderEditNote(request, env, role, note, status = "", httpStatus 
     request,
     env,
     "/edit_note.html",
-    `{{NAV}}<p>{{STATUS}}</p><p>UUID: <code>{{ID}}</code></p><form method="GET" action="/log/delete"><input type="hidden" name="id" value="{{ID}}" /><button type="submit">delete</button></form><form method="POST" action="/log/note?id={{ID}}"><input name="title" value="{{TITLE}}" required /><input name="date" value="{{DATE}}" required /><label><input type="checkbox" name="private" value="1" {{PRIVATE_CHECKED}} /> private</label><button type="submit">Save changes</button></form><pre>{{BODY}}</pre>`
+    `{{TOP_BAR}}<p>{{STATUS}}</p><p>UUID: <code>{{ID}}</code></p><form method="GET" action="/log/delete"><input type="hidden" name="id" value="{{ID}}" /><button type="submit">delete</button></form><form method="POST" action="/log/note?id={{ID}}"><input name="title" value="{{TITLE}}" required /><input name="date" value="{{DATE}}" required /><label><input type="checkbox" name="private" value="1" {{PRIVATE_CHECKED}} /> private</label><button type="submit">Save changes</button></form><pre>{{BODY}}</pre>`
   );
   const html = render(tpl, {
-    NAV: navHtml(role),
+    TOP_BAR: topBarHtml(role),
     ID: escapeHtml(note.id),
     DATE: escapeHtml(note.date),
     AUTHOR: escapeHtml(note.author),
@@ -448,10 +468,10 @@ async function renderDeleteConfirm(request, env, role, note, status = "", httpSt
     request,
     env,
     "/delete_confirm.html",
-    `{{NAV}}<h1>Delete note?</h1><p>{{STATUS}}</p><p>{{ID}} | {{DATE}} | {{AUTHOR}} | {{TITLE}}</p><form method="POST" action="/log/delete?id={{ID}}"><button type="submit">Yes, delete</button></form><a href="/log/notes">Cancel</a>`
+    `{{TOP_BAR}}<h1>Delete note?</h1><p>{{STATUS}}</p><p>{{ID}} | {{DATE}} | {{AUTHOR}} | {{TITLE}}</p><form method="POST" action="/log/delete?id={{ID}}"><button type="submit">Yes, delete</button></form><a href="/log/notes">Cancel</a>`
   );
   const html = render(tpl, {
-    NAV: navHtml(role),
+    TOP_BAR: topBarHtml(role),
     ID: escapeHtml(note.id),
     DATE: escapeHtml(note.date),
     AUTHOR: escapeHtml(note.author),
