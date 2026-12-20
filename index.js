@@ -46,13 +46,20 @@ export default {
       return renderLogin(request, env);
     }
 
+    if (path === "/log/notes") {
+      const session = await readSession(request, env);
+      if (!session) return Response.redirect(new URL("/log/index", request.url), 303);
+      if (request.method !== "GET") return new Response("Method not allowed", { status: 405 });
+      const notes = await listNotes(env);
+      return renderNotesList(request, env, session.role, "Notes", "/notes.html", notes);
+    }
+
     if (path === "/log/recent") {
       const session = await readSession(request, env);
       if (!session) return Response.redirect(new URL("/log/index", request.url), 303);
       if (request.method !== "GET") return new Response("Method not allowed", { status: 405 });
-
       const notes = (await listNotes(env)).filter((n) => isWithinLastDays(n.date, 7));
-      return renderRecent(request, env, session.role, notes);
+      return renderNotesList(request, env, session.role, "Notes (last 7 days)", "/recent.html", notes);
     }
 
     if (path === "/log/admin" || path === "/log/user") {
@@ -63,8 +70,7 @@ export default {
       }
 
       if (request.method === "GET") {
-        const notes = await listNotes(env);
-        return renderEntry(request, env, role, notes);
+        return renderEntry(request, env, role);
       }
 
       if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
@@ -76,30 +82,19 @@ export default {
       const body = String(form.get("body") || "");
 
       if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^[0-9a-z]{8}$/.test(id) || !body.trim()) {
-        const notes = await listNotes(env);
-        return renderEntry(request, env, role, notes, "Invalid date, 8-char base36 id, or body.", 400);
+        return renderEntry(request, env, role, "Invalid date, 8-char base36 id, or body.", 400);
       }
 
-      const note = {
-        id,
-        date,
-        author: role,
-        private: isPrivate,
-        title: extractTitle(body),
-        body,
-      };
-
+      const note = { id, date, author: role, private: isPrivate, title: extractTitle(body), body };
       const filePath = `${NOTES_DIR}/${date}-${id}.json`;
       const existing = await getJsonFile(env, filePath);
       if (existing.exists) {
-        const notes = await listNotes(env);
-        return renderEntry(request, env, role, notes, "Note ID already exists.", 409);
+        return renderEntry(request, env, role, "Note ID already exists.", 409);
       }
 
       const put = await putJsonFile(env, filePath, note, null, `Create note ${id} by ${role}`);
-      const notes = await listNotes(env);
-      if (!put.ok) return renderEntry(request, env, role, notes, put.error, 500);
-      return renderEntry(request, env, role, notes, "Note created.", 200);
+      if (!put.ok) return renderEntry(request, env, role, put.error, 500);
+      return renderEntry(request, env, role, "Note created.", 200);
     }
 
     if (path === "/log/note") {
@@ -133,7 +128,6 @@ export default {
         return renderEditTitle(request, env, session.role, found.note, "Title is required.", 400);
       }
 
-      // Immutable fields (id, date, author, private, body) are preserved verbatim
       const updated = { ...found.note, title: nextTitle };
       const put = await putJsonFile(env, found.path, updated, found.sha, `Update title for note ${id}`);
       if (!put.ok) {
@@ -145,6 +139,27 @@ export default {
     return new Response("Not found", { status: 404 });
   },
 };
+
+function navHtml(role) {
+  const addHref = role === "admin" ? "/log/admin" : "/log/user";
+  return (
+    `<p><a href="${addHref}">add note</a> | ` +
+    `<a href="/log/notes">view notes</a> | ` +
+    `<a href="/log/recent">last 7 days</a> | ` +
+    `<a href="/log/logout">logout</a> (${escapeHtml(role)})</p>`
+  );
+}
+
+async function loadTemplate(request, env, assetPath, fallbackBody) {
+  try {
+    const res = await env.ASSETS.fetch(new Request(new URL(assetPath, request.url)));
+    if (res && res.ok) {
+      const text = await res.text();
+      if (text.trim()) return text;
+    }
+  } catch {}
+  return `<!DOCTYPE html><html lang="en"><body style="font-family:sans-serif;max-width:680px;margin:40px auto">${fallbackBody}</body></html>`;
+}
 
 function todayUtcDate() {
   return new Date().toISOString().slice(0, 10);
@@ -171,9 +186,7 @@ function formatNoteLinks(notes, role) {
       const privTag = isPrivate ? "private" : "public";
       const meta = `${escapeHtml(n.date)} | <code>${escapeHtml(n.id)}</code> | ${escapeHtml(n.author)} | ${privTag} | ${escapeHtml(n.title)}`;
 
-      if (!canView) {
-        return `<li>[hidden] ${meta}</li>`;
-      }
+      if (!canView) return `<li>[hidden] ${meta}</li>`;
       const mode = canEdit ? "edit title" : "view";
       return `<li><a href="/log/note?id=${encodeURIComponent(n.id)}">[${mode}] ${meta}</a></li>`;
     })
@@ -297,42 +310,59 @@ function escapeHtml(str) {
 }
 
 async function renderLogin(request, env, status = "", httpStatus = 200, clearCookie = false) {
-  const res = await env.ASSETS.fetch(new Request(new URL("/login.html", request.url)));
-  const html = render(await res.text(), { STATUS: status ? escapeHtml(status) : "" });
+  const tpl = await loadTemplate(
+    request,
+    env,
+    "/login.html",
+    `<p>{{STATUS}}</p><form method="POST" action="/log/login"><label><input type="radio" name="role" value="user" checked /> user</label> <label><input type="radio" name="role" value="admin" /> admin</label><br><br><input type="password" name="password" required /><br><br><button type="submit">Log in</button></form>`
+  );
+  const html = render(tpl, { STATUS: status ? escapeHtml(status) : "" });
   const headers = { "Content-Type": "text/html; charset=utf-8" };
   if (clearCookie) headers["Set-Cookie"] = clearSessionCookie(request);
   return new Response(html, { status: httpStatus, headers });
 }
 
-async function renderEntry(request, env, role, notes, status = "", httpStatus = 200) {
-  const res = await env.ASSETS.fetch(new Request(new URL("/entry.html", request.url)));
-  const html = render(await res.text(), {
-    ROLE: escapeHtml(role),
+async function renderEntry(request, env, role, status = "", httpStatus = 200) {
+  const tpl = await loadTemplate(
+    request,
+    env,
+    "/entry.html",
+    `{{NAV}}<p>{{STATUS}}</p><form method="POST" action="{{ACTION}}"><input name="date" value="{{DEFAULT_DATE}}" required /><input name="id" value="{{DEFAULT_ID}}" readonly /><label><input type="checkbox" name="private" value="1" {{PRIVATE_CHECKED}} /> private</label><textarea name="body" required></textarea><button type="submit">Create note</button></form>`
+  );
+  const html = render(tpl, {
+    NAV: navHtml(role),
     ACTION: role === "admin" ? "/log/admin" : "/log/user",
     DEFAULT_DATE: escapeHtml(todayUtcDate()),
     DEFAULT_ID: escapeHtml(generateBase36Id(8)),
     PRIVATE_CHECKED: "checked",
     STATUS: status ? escapeHtml(status) : "",
-    NOTES_LIST: formatNoteLinks(notes, role),
   });
   return new Response(html, { status: httpStatus, headers: { "Content-Type": "text/html; charset=utf-8" } });
 }
 
-async function renderRecent(request, env, role, notes) {
-  const res = await env.ASSETS.fetch(new Request(new URL("/recent.html", request.url)));
-  const html = render(await res.text(), {
-    ROLE: escapeHtml(role),
-    BACK_HREF: role === "admin" ? "/log/admin" : "/log/user",
+async function renderNotesList(request, env, role, heading, assetPath, notes) {
+  const tpl = await loadTemplate(
+    request,
+    env,
+    assetPath,
+    `{{NAV}}<h1>${escapeHtml(heading)}</h1><ul>{{NOTES_LIST}}</ul>`
+  );
+  const html = render(tpl, {
+    NAV: navHtml(role),
     NOTES_LIST: formatNoteLinks(notes, role),
   });
   return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8" } });
 }
 
 async function renderViewNote(request, env, role, note) {
-  const res = await env.ASSETS.fetch(new Request(new URL("/view_note.html", request.url)));
-  const html = render(await res.text(), {
-    ROLE: escapeHtml(role),
-    BACK_HREF: role === "admin" ? "/log/admin" : "/log/user",
+  const tpl = await loadTemplate(
+    request,
+    env,
+    "/view_note.html",
+    `{{NAV}}<h1>{{TITLE}}</h1><p>{{DATE}} | {{AUTHOR}} | private={{PRIVATE}}</p><pre>{{BODY}}</pre>`
+  );
+  const html = render(tpl, {
+    NAV: navHtml(role),
     ID: escapeHtml(note.id),
     DATE: escapeHtml(note.date),
     AUTHOR: escapeHtml(note.author),
@@ -344,10 +374,14 @@ async function renderViewNote(request, env, role, note) {
 }
 
 async function renderEditTitle(request, env, role, note, status = "", httpStatus = 200) {
-  const res = await env.ASSETS.fetch(new Request(new URL("/edit_title.html", request.url)));
-  const html = render(await res.text(), {
-    ROLE: escapeHtml(role),
-    BACK_HREF: role === "admin" ? "/log/admin" : "/log/user",
+  const tpl = await loadTemplate(
+    request,
+    env,
+    "/edit_title.html",
+    `{{NAV}}<p>{{STATUS}}</p><form method="POST" action="/log/note?id={{ID}}"><input name="title" value="{{TITLE}}" required /><button type="submit">Save title</button></form><pre>{{BODY}}</pre>`
+  );
+  const html = render(tpl, {
+    NAV: navHtml(role),
     ID: escapeHtml(note.id),
     DATE: escapeHtml(note.date),
     AUTHOR: escapeHtml(note.author),
