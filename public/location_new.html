@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<body style="font-family:sans-serif;max-width:680px;margin:40px auto">
+  {{TOP_BAR}}
+  <h1>Add location</h1>
+  <p>{{STATUS}}</p>
+
+  <form method="POST" action="/log/location/new{{RETURN_QUERY}}">
+    <label for="loc_id_display">location uuid (8-char base36, read-only)</label><br>
+    <input id="loc_id_display" type="text" value="{{NEW_LOC_ID}}" readonly style="width:100%;background:#f4f4f4" />
+    <input type="hidden" name="id" value="{{NEW_LOC_ID}}" /><br><br>
+
+    <label for="placename">placename (required)</label><br>
+    <input id="placename" type="text" name="placename" required style="width:100%" /><br><br>
+
+    <label for="parent_wikidata_id">parent wikidata id (required)</label><br>
+    <input id="parent_wikidata_id" type="text" name="parent_wikidata_id" placeholder="e.g. Q1342" pattern="[Qq]\d+" required style="width:100%" /><br><br>
+
+    <label for="plus_code">Google Plus Code (optional)</label><br>
+    <input id="plus_code" type="text" name="plus_code" style="width:100%" /><br><br>
+
+    <label for="lat">lat (optional)</label><br>
+    <input id="lat" type="text" name="lat" inputmode="decimal" style="width:100%" /><br><br>
+
+    <label for="lon">lon (optional)</label><br>
+    <input id="lon" type="text" name="lon" inputmode="decimal" style="width:100%" /><br><br>
+
+    <button type="submit">Save location</button>
+  </form>
+</body>
+</html>

@@ -2,6 +2,7 @@ const GITHUB_OWNER = "yellowmoss";
 const GITHUB_REPO = "minimal-worker-log";
 const GITHUB_BRANCH = "main";
 const NOTES_DIR = "notes";
+const LOCATIONS_DIR = "locations";
 const COOKIE_NAME = "mw_session";
 const SESSION_MAX_AGE = 60 * 60 * 24 * 30;
 
@@ -76,7 +77,16 @@ export default {
         return renderNewNote(request, env, session.role, "Invalid date, 8-char base36 id, or body.", 400);
       }
 
-      const note = { id, date, author: session.role, private: isPrivate, title: extractTitle(body), body };
+      const note = {
+        id,
+        date,
+        author: session.role,
+        private: isPrivate,
+        location_id: null,
+        wikidata_id: null,
+        title: extractTitle(body),
+        body,
+      };
       const filePath = `${NOTES_DIR}/${date}-${id}.json`;
       const existing = await getJsonFile(env, filePath);
       if (existing.exists) {
@@ -86,6 +96,78 @@ export default {
       const put = await putJsonFile(env, filePath, note, null, `Create note ${id} by ${session.role}`);
       if (!put.ok) return renderNewNote(request, env, session.role, put.error, 500);
       return renderNewNote(request, env, session.role, "Note created.", 200);
+    }
+
+    if (path === "/log/location/new") {
+      const session = await readSession(request, env);
+      if (!session) return Response.redirect(new URL("/log/index", request.url), 303);
+
+      const noteIdParam = String(url.searchParams.get("note") || "").trim().toLowerCase();
+      const noteId = /^[0-9a-z]{8}$/.test(noteIdParam) ? noteIdParam : "";
+
+      if (request.method === "GET") {
+        return renderLocationNew(request, env, session.role, noteId);
+      }
+
+      if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
+
+      const form = await request.formData();
+      const id = String(form.get("id") || "").trim().toLowerCase();
+      const placename = String(form.get("placename") || "").trim();
+      const parentWikidataId = normalizeWikidataId(form.get("parent_wikidata_id"));
+      const plusCode = String(form.get("plus_code") || "").trim() || null;
+      const lat = parseOptionalCoord(form.get("lat"));
+      const lon = parseOptionalCoord(form.get("lon"));
+
+      if (!/^[0-9a-z]{8}$/.test(id) || !placename || !parentWikidataId) {
+        return renderLocationNew(
+          request,
+          env,
+          session.role,
+          noteId,
+          "Valid 8-char uuid, placename, and parent Wikidata ID are required.",
+          400
+        );
+      }
+      if (lat === "invalid" || lon === "invalid") {
+        return renderLocationNew(request, env, session.role, noteId, "Invalid lat/lon value.", 400);
+      }
+
+      const locPath = `${LOCATIONS_DIR}/${id}.json`;
+      const existingLoc = await getJsonFile(env, locPath);
+      if (existingLoc.exists) {
+        return renderLocationNew(request, env, session.role, noteId, "Location UUID already exists.", 409);
+      }
+
+      const locationObj = {
+        id,
+        placename,
+        parent_wikidata_id: parentWikidataId,
+        plus_code: plusCode,
+        lat,
+        lon,
+        created_by: session.role,
+      };
+
+      const putLoc = await putJsonFile(env, locPath, locationObj, null, `Create location ${id}`);
+      if (!putLoc.ok) {
+        return renderLocationNew(request, env, session.role, noteId, putLoc.error, 500);
+      }
+
+      if (noteId) {
+        const foundNote = await findNoteById(env, noteId);
+        if (foundNote && (session.role === "admin" || foundNote.note.author === session.role)) {
+          const updatedNote = {
+            ...foundNote.note,
+            location_id: id,
+            wikidata_id: foundNote.note.wikidata_id || parentWikidataId,
+          };
+          await putJsonFile(env, foundNote.path, updatedNote, foundNote.sha, `Link location ${id} to note ${noteId}`);
+        }
+        return Response.redirect(new URL(`/log/note?id=${encodeURIComponent(noteId)}`, request.url), 303);
+      }
+
+      return renderLocationNew(request, env, session.role, "", `Location ${id} saved.`, 200);
     }
 
     if (path === "/log/notes") {
@@ -160,13 +242,29 @@ export default {
       const nextTitle = String(form.get("title") || "").trim();
       const nextDate = String(form.get("date") || "").trim();
       const nextPrivate = form.get("private") === "1" || form.get("private") === "true";
+      const nextWikidataId = normalizeWikidataId(form.get("wikidata_id"));
 
       if (!nextTitle || !/^\d{4}-\d{2}-\d{2}$/.test(nextDate)) {
         return renderEditNote(request, env, session.role, found.note, "Title and valid YYYY-MM-DD date are required.", 400);
       }
 
+      let nextLocationId = found.note.location_id ?? null;
+      if (!nextWikidataId) {
+        nextLocationId = null;
+      } else if (nextWikidataId !== normalizeWikidataId(found.note.wikidata_id)) {
+        const matchedLoc = await findLocationByWikidataId(env, nextWikidataId);
+        nextLocationId = matchedLoc ? matchedLoc.id : null;
+      }
+
       // Immutable fields (id, author, body) stay verbatim from disk
-      const updated = { ...found.note, title: nextTitle, date: nextDate, private: nextPrivate };
+      const updated = {
+        ...found.note,
+        title: nextTitle,
+        date: nextDate,
+        private: nextPrivate,
+        wikidata_id: nextWikidataId,
+        location_id: nextLocationId,
+      };
       const nextPath = `${NOTES_DIR}/${nextDate}-${id}.json`;
 
       if (nextPath === found.path) {
@@ -185,6 +283,44 @@ export default {
     return new Response("Not found", { status: 404 });
   },
 };
+
+function normalizeWikidataId(raw) {
+  const s = String(raw || "").trim().toUpperCase();
+  return /^Q\d+$/.test(s) ? s : null;
+}
+
+function parseOptionalCoord(raw) {
+  const s = String(raw ?? "").trim();
+  if (!s) return null;
+  const n = Number(s);
+  return Number.isFinite(n) ? n : "invalid";
+}
+
+async function listLocations(env) {
+  const res = await fetch(
+    `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/contents/${LOCATIONS_DIR}?ref=${encodeURIComponent(GITHUB_BRANCH)}`,
+    { headers: githubHeaders(env) }
+  );
+  if (!res.ok) return [];
+  const entries = await res.json();
+  if (!Array.isArray(entries)) return [];
+
+  const jsonFiles = entries.filter((e) => e.type === "file" && e.name.endsWith(".json"));
+  const locs = await Promise.all(
+    jsonFiles.map(async (f) => {
+      const file = await getJsonFile(env, f.path);
+      return file.exists ? file.note : null;
+    })
+  );
+  return locs.filter(Boolean);
+}
+
+async function findLocationByWikidataId(env, wikidataId) {
+  const target = normalizeWikidataId(wikidataId);
+  if (!target) return null;
+  const locs = await listLocations(env);
+  return locs.find((l) => normalizeWikidataId(l.parent_wikidata_id) === target) || null;
+}
 
 function homeHref(role) {
   return role === "admin" ? "/log/admin" : "/log/user";
@@ -231,7 +367,8 @@ function formatNoteLinks(notes, role) {
       const canEdit = isAdmin || isOwner;
       const canView = isAdmin || isOwner || !isPrivate;
       const privTag = isPrivate ? "private" : "public";
-      const meta = `${escapeHtml(n.date)} | <code>${escapeHtml(n.id)}</code> | ${escapeHtml(n.author)} | ${privTag} | ${escapeHtml(n.title)}`;
+      const locTag = n.location_id ? `loc:${n.location_id}` : "loc:null";
+      const meta = `${escapeHtml(n.date)} | <code>${escapeHtml(n.id)}</code> | ${escapeHtml(n.author)} | ${privTag} | ${escapeHtml(locTag)} | ${escapeHtml(n.title)}`;
 
       if (!canView) return `<li>[hidden] ${meta}</li>`;
       const mode = canEdit ? "edit" : "view";
@@ -368,12 +505,7 @@ function escapeHtml(str) {
 }
 
 async function renderLogin(request, env, status = "", httpStatus = 200, clearCookie = false) {
-  const tpl = await loadTemplate(
-    request,
-    env,
-    "/login.html",
-    `<p>{{STATUS}}</p><form method="POST" action="/log/login"><label><input type="radio" name="role" value="user" checked /> user</label> <label><input type="radio" name="role" value="admin" /> admin</label><br><br><input type="password" name="password" required /><br><br><button type="submit">Log in</button></form>`
-  );
+  const tpl = await loadTemplate(request, env, "/login.html", "");
   const html = render(tpl, { STATUS: status ? escapeHtml(status) : "" });
   const headers = { "Content-Type": "text/html; charset=utf-8" };
   if (clearCookie) headers["Set-Cookie"] = clearSessionCookie(request);
@@ -381,12 +513,7 @@ async function renderLogin(request, env, status = "", httpStatus = 200, clearCoo
 }
 
 async function renderHome(request, env, role, status = "", httpStatus = 200) {
-  const tpl = await loadTemplate(
-    request,
-    env,
-    "/home.html",
-    `<p><a href="/log/logout">logout</a> (${escapeHtml(role)})</p><p>{{STATUS}}</p><p><a href="/log/new">add note</a><br><a href="/log/notes">view notes</a><br><a href="/log/recent">last 7 days</a></p>`
-  );
+  const tpl = await loadTemplate(request, env, "/home.html", "");
   const html = render(tpl, {
     ROLE: escapeHtml(role),
     STATUS: status ? escapeHtml(status) : "",
@@ -395,12 +522,7 @@ async function renderHome(request, env, role, status = "", httpStatus = 200) {
 }
 
 async function renderNewNote(request, env, role, status = "", httpStatus = 200) {
-  const tpl = await loadTemplate(
-    request,
-    env,
-    "/new_note.html",
-    `{{TOP_BAR}}<p>{{STATUS}}</p><form method="POST" action="/log/new"><input name="date" value="{{DEFAULT_DATE}}" required /><input name="id" value="{{DEFAULT_ID}}" readonly /><label><input type="checkbox" name="private" value="1" {{PRIVATE_CHECKED}} /> private</label><textarea name="body" required></textarea><button type="submit">Create note</button></form>`
-  );
+  const tpl = await loadTemplate(request, env, "/new_note.html", "");
   const html = render(tpl, {
     TOP_BAR: topBarHtml(role),
     DEFAULT_DATE: escapeHtml(todayUtcDate()),
@@ -411,13 +533,19 @@ async function renderNewNote(request, env, role, status = "", httpStatus = 200) 
   return new Response(html, { status: httpStatus, headers: { "Content-Type": "text/html; charset=utf-8" } });
 }
 
+async function renderLocationNew(request, env, role, noteId = "", status = "", httpStatus = 200) {
+  const tpl = await loadTemplate(request, env, "/location_new.html", "");
+  const html = render(tpl, {
+    TOP_BAR: topBarHtml(role),
+    NEW_LOC_ID: escapeHtml(generateBase36Id(8)),
+    RETURN_QUERY: noteId ? `?note=${encodeURIComponent(noteId)}` : "",
+    STATUS: status ? escapeHtml(status) : "",
+  });
+  return new Response(html, { status: httpStatus, headers: { "Content-Type": "text/html; charset=utf-8" } });
+}
+
 async function renderNotesList(request, env, role, heading, assetPath, notes) {
-  const tpl = await loadTemplate(
-    request,
-    env,
-    assetPath,
-    `{{TOP_BAR}}<h1>${escapeHtml(heading)}</h1><ul>{{NOTES_LIST}}</ul>`
-  );
+  const tpl = await loadTemplate(request, env, assetPath, "");
   const html = render(tpl, {
     TOP_BAR: topBarHtml(role),
     NOTES_LIST: formatNoteLinks(notes, role),
@@ -426,18 +554,15 @@ async function renderNotesList(request, env, role, heading, assetPath, notes) {
 }
 
 async function renderViewNote(request, env, role, note) {
-  const tpl = await loadTemplate(
-    request,
-    env,
-    "/view_note.html",
-    `{{TOP_BAR}}<h1>{{TITLE}}</h1><p><strong>UUID:</strong> <code>{{ID}}</code></p><p><strong>Date:</strong> {{DATE}}</p><p><strong>Author:</strong> {{AUTHOR}}</p><p><strong>Private:</strong> {{PRIVATE}} (read-only)</p><pre>{{BODY}}</pre>`
-  );
+  const tpl = await loadTemplate(request, env, "/view_note.html", "");
   const html = render(tpl, {
     TOP_BAR: topBarHtml(role),
     ID: escapeHtml(note.id),
     DATE: escapeHtml(note.date),
     AUTHOR: escapeHtml(note.author),
     PRIVATE: note.private ? "true" : "false",
+    LOCATION_ID: escapeHtml(note.location_id ?? "null"),
+    WIKIDATA_ID: escapeHtml(note.wikidata_id ?? "null"),
     TITLE: escapeHtml(note.title),
     BODY: escapeHtml(note.body),
   });
@@ -445,17 +570,14 @@ async function renderViewNote(request, env, role, note) {
 }
 
 async function renderEditNote(request, env, role, note, status = "", httpStatus = 200) {
-  const tpl = await loadTemplate(
-    request,
-    env,
-    "/edit_note.html",
-    `{{TOP_BAR}}<p>{{STATUS}}</p><p><strong>UUID:</strong> <code>{{ID}}</code></p><form method="GET" action="/log/delete"><input type="hidden" name="id" value="{{ID}}" /><button type="submit">delete</button></form><p><strong>Author:</strong> {{AUTHOR}} (immutable)</p><form method="POST" action="/log/note?id={{ID}}"><label for="title">title</label><br><input id="title" type="text" name="title" value="{{TITLE}}" required /><br><br><label for="date">date</label><br><input id="date" type="text" name="date" value="{{DATE}}" required /><br><br><label><input type="checkbox" name="private" value="1" {{PRIVATE_CHECKED}} /> private</label><br><br><button type="submit">Save changes</button></form><pre>{{BODY}}</pre>`
-  );
+  const tpl = await loadTemplate(request, env, "/edit_note.html", "");
   const html = render(tpl, {
     TOP_BAR: topBarHtml(role),
     ID: escapeHtml(note.id),
     DATE: escapeHtml(note.date),
     AUTHOR: escapeHtml(note.author),
+    LOCATION_ID: escapeHtml(note.location_id ?? "null"),
+    WIKIDATA_ID: escapeHtml(note.wikidata_id ?? ""),
     PRIVATE_CHECKED: note.private ? "checked" : "",
     TITLE: escapeHtml(note.title),
     BODY: escapeHtml(note.body),
@@ -465,12 +587,7 @@ async function renderEditNote(request, env, role, note, status = "", httpStatus 
 }
 
 async function renderDeleteConfirm(request, env, role, note, status = "", httpStatus = 200) {
-  const tpl = await loadTemplate(
-    request,
-    env,
-    "/delete_confirm.html",
-    `{{TOP_BAR}}<h1>Delete note?</h1><p>{{STATUS}}</p><p><strong>UUID:</strong> <code>{{ID}}</code></p><p><strong>Date:</strong> {{DATE}}</p><p><strong>Author:</strong> {{AUTHOR}}</p><p><strong>Private:</strong> {{PRIVATE}}</p><p><strong>Title:</strong> {{TITLE}}</p><form method="POST" action="/log/delete?id={{ID}}" style="display:inline"><button type="submit">Yes, delete</button></form><a href="/log/note?id={{ID}}" style="margin-left:12px">Cancel</a>`
-  );
+  const tpl = await loadTemplate(request, env, "/delete_confirm.html", "");
   const html = render(tpl, {
     TOP_BAR: topBarHtml(role),
     ID: escapeHtml(note.id),
@@ -575,3 +692,5 @@ async function verifyRolePassword(role, input, env) {
   if (!secret) return false;
   return timingSafeEqual(await sha256(input), await sha256(secret));
 }
+
+
