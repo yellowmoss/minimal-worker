@@ -668,10 +668,11 @@ function generateBase36Id(length = 8) {
 function formatLocationLine(note) {
   const encodedNoteId = encodeURIComponent(note.id);
   if (note.location_id) {
-    return `<code>${escapeHtml(note.location_id)}</code> <a href="/log/location/wikidata?id=${encodeURIComponent(note.location_id)}&note=${encodedNoteId}" style="margin-left:8px">edit</a>`;
+    return `<code>${escapeHtml(note.location_id)}</code> <a href="/log/location/edit?id=${encodeURIComponent(note.location_id)}&note=${encodedNoteId}" style="margin-left:8px">edit</a>`;
   }
   return `null <a href="/log/location/wikidata?note=${encodedNoteId}" style="margin-left:8px">add</a>`;
 }
+
 
 function formatNoteLinks(notes, role) {
   if (!notes.length) return "<li>No notes.</li>";
