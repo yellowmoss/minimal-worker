@@ -13,14 +13,28 @@
   <p><strong>Location ID:</strong> {{LOCATION_ID_LINE}}</p>
 
   <form method="POST" action="/log/note?id={{ID}}">
+    <input type="hidden" name="zoom_mode" value="1" />
+
     <label for="title">title</label><br>
     <input id="title" type="text" name="title" value="{{TITLE}}" required style="width:100%" /><br><br>
 
     <label for="date">date</label><br>
     <input id="date" type="text" name="date" value="{{DATE}}" pattern="\d{4}-\d{2}-\d{2}" required style="width:100%" /><br><br>
 
-    {{WIKIDATA_SECTION}}
-    {{ZOOM_FIELDS}}
+    <label for="parent_wikidata_id">parent wikidata id</label><br>
+    <input id="parent_wikidata_id" type="text" name="parent_wikidata_id" value="{{PARENT_WIKIDATA_ID}}" style="width:100%" /><br><br>
+
+    <label for="placename">placename (required)</label><br>
+    <input id="placename" type="text" name="placename" value="{{PLACENAME}}" required style="width:100%" /><br><br>
+
+    <label for="plus_code">Google Plus Code</label><br>
+    <input id="plus_code" type="text" name="plus_code" value="{{PLUS_CODE}}" style="width:100%" /><br><br>
+
+    <label for="lat">lat</label><br>
+    <input id="lat" type="text" name="lat" value="{{LAT}}" inputmode="decimal" style="width:100%" /><br><br>
+
+    <label for="lon">lon</label><br>
+    <input id="lon" type="text" name="lon" value="{{LON}}" inputmode="decimal" style="width:100%" /><br><br>
 
     <label><input type="checkbox" name="private" value="1" {{PRIVATE_CHECKED}} /> private</label><br><br>
 
@@ -30,4 +44,3 @@
   <pre style="white-space:pre-wrap;background:#f4f4f4;padding:12px;margin-top:20px">{{BODY}}</pre>
 </body>
 </html>
-

@@ -4,7 +4,6 @@
   {{TOP_BAR}}
   <p>{{STATUS}}</p>
 
-  <p><strong>UUID:</strong> <code>{{ID}}</code></p>
   <form method="GET" action="/log/delete" style="margin:0 0 16px 0">
     <input type="hidden" name="id" value="{{ID}}" />
     <button type="submit">delete</button>
@@ -12,7 +11,6 @@
 
   <p><strong>Author:</strong> {{AUTHOR}} (immutable)</p>
   <p><strong>Location ID:</strong> {{LOCATION_ID_LINE}}</p>
-  <p><strong>Placename:</strong> {{PLACENAME}}</p>
 
   <form method="POST" action="/log/note?id={{ID}}">
     <label for="title">title</label><br>
@@ -20,6 +18,13 @@
 
     <label for="date">date</label><br>
     <input id="date" type="text" name="date" value="{{DATE}}" pattern="\d{4}-\d{2}-\d{2}" required style="width:100%" /><br><br>
+
+    <label for="wikidata_id">wikidata id</label><br>
+    <input id="wikidata_id" type="text" name="wikidata_id" value="{{WIKIDATA_ID}}" style="width:70%" />
+    <a href="/log/note?id={{ID}}&amp;zoom=1" style="margin-left:10px">zoom in</a><br><br>
+
+    <label for="placename">placename (required)</label><br>
+    <input id="placename" type="text" name="placename" value="{{PLACENAME}}" required style="width:100%" /><br><br>
 
     <label><input type="checkbox" name="private" value="1" {{PRIVATE_CHECKED}} /> private</label><br><br>
 
@@ -29,3 +34,5 @@
   <pre style="white-space:pre-wrap;background:#f4f4f4;padding:12px;margin-top:20px">{{BODY}}</pre>
 </body>
 </html>
+
+

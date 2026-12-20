@@ -597,23 +597,23 @@ export default {
         nextLon = parsedLon;
         nextPlusCode = parsedPlusCode;
 
-        const targetLocId = existingLoc?.id || generateBase36Id(8);
+        const newLocId = generateBase36Id(8);
         const locObj = {
-          id: targetLocId,
+          id: newLocId,
           placename: nextPlacename,
           wikidata_id: null,
           parent_wikidata_id: nextParentWikidataId,
           plus_code: nextPlusCode,
           lat: nextLat,
           lon: nextLon,
-          created_by: existingLoc?.created_by || session.role,
+          created_by: session.role,
         };
         const putLoc = await putJsonFile(
           env,
-          `${LOCATIONS_DIR}/${targetLocId}.json`,
+          `${LOCATIONS_DIR}/${newLocId}.json`,
           locObj,
-          existingLoc ? locEntry.sha : null,
-          `Zoom in location ${targetLocId} for note ${id}`
+          null,
+          `Create zoomed location ${newLocId} from ${shiftedParent || "location"} for note ${id}`
         );
         if (!putLoc.ok) {
           return renderEditNote(request, env, session.role, found.note, existingLoc, {
@@ -622,7 +622,7 @@ export default {
             httpStatus: 500,
           });
         }
-        nextLocationId = targetLocId;
+        nextLocationId = newLocId;
       } else {
         const storedWikidataId = normalizeWikidataId(existingLoc?.wikidata_id);
         const hasResolvedWikidata = Boolean(
@@ -1143,46 +1143,37 @@ async function renderEditNote(request, env, role, note, loc = null, opts = {}) {
     return new Response(html, { status: httpStatus, headers: { "Content-Type": "text/html; charset=utf-8" } });
   }
 
-  const tpl = await loadTemplate(request, env, "/edit_note.html", "");
-  const encodedId = encodeURIComponent(note.id);
-  const displayWikidataId = currentWikidataId ?? currentParentWikidataId ?? "";
-
-  let wikidataSection = "";
-  let zoomFields = "";
-
   if (zoomMode) {
+    const tpl = await loadTemplate(request, env, "/edit_old_note.html", "");
     const parentVal = currentParentWikidataId ?? currentWikidataId ?? "";
-    wikidataSection =
-      `<label for="placename">placename (required)</label><br>` +
-      `<input id="placename" type="text" name="placename" value="${escapeHtml(loc?.placename ?? "")}" required style="width:100%" /><br><br>`;
-    zoomFields =
-      `<input type="hidden" name="zoom_mode" value="1" />` +
-      `<input type="hidden" name="wikidata_id" value="" />` +
-      `<label for="parent_wikidata_id">parent wikidata id</label><br>` +
-      `<input id="parent_wikidata_id" type="text" name="parent_wikidata_id" value="${escapeHtml(parentVal)}" style="width:100%" /><br><br>` +
-      `<label for="lat">lat</label><br>` +
-      `<input id="lat" type="text" name="lat" value="${escapeHtml(loc?.lat ?? "")}" inputmode="decimal" style="width:100%" /><br><br>` +
-      `<label for="lon">lon</label><br>` +
-      `<input id="lon" type="text" name="lon" value="${escapeHtml(loc?.lon ?? "")}" inputmode="decimal" style="width:100%" /><br><br>` +
-      `<label for="plus_code">Google Plus Code</label><br>` +
-      `<input id="plus_code" type="text" name="plus_code" value="${escapeHtml(loc?.plus_code ?? "")}" style="width:100%" /><br><br>`;
-  } else {
-    wikidataSection =
-      `<label for="wikidata_id">wikidata id</label><br>` +
-      `<input id="wikidata_id" type="text" name="wikidata_id" value="${escapeHtml(displayWikidataId)}" style="width:70%" />` +
-      `<a href="/log/note?id=${encodedId}&zoom=1" style="margin-left:10px">zoom in</a><br><br>` +
-      `<label for="placename">placename (required)</label><br>` +
-      `<input id="placename" type="text" name="placename" value="${escapeHtml(loc?.placename ?? "")}" required style="width:100%" /><br><br>`;
+    const html = render(tpl, {
+      TOP_BAR: topBarHtml(role),
+      ID: escapeHtml(note.id),
+      DATE: escapeHtml(note.date),
+      AUTHOR: escapeHtml(note.author),
+      LOCATION_ID_LINE: formatLocationLine(note),
+      PARENT_WIKIDATA_ID: escapeHtml(parentVal),
+      PLACENAME: escapeHtml(loc?.placename ?? ""),
+      PLUS_CODE: escapeHtml(loc?.plus_code ?? ""),
+      LAT: loc?.lat === null || loc?.lat === undefined ? "" : escapeHtml(String(loc.lat)),
+      LON: loc?.lon === null || loc?.lon === undefined ? "" : escapeHtml(String(loc.lon)),
+      PRIVATE_CHECKED: note.private ? "checked" : "",
+      TITLE: escapeHtml(note.title),
+      BODY: escapeHtml(note.body),
+      STATUS: status ? escapeHtml(status) : "",
+    });
+    return new Response(html, { status: httpStatus, headers: { "Content-Type": "text/html; charset=utf-8" } });
   }
 
+  const tpl = await loadTemplate(request, env, "/edit_note.html", "");
   const html = render(tpl, {
     TOP_BAR: topBarHtml(role),
     ID: escapeHtml(note.id),
     DATE: escapeHtml(note.date),
     AUTHOR: escapeHtml(note.author),
     LOCATION_ID_LINE: formatLocationLine(note),
-    WIKIDATA_SECTION: wikidataSection,
-    ZOOM_FIELDS: zoomFields,
+    WIKIDATA_ID: escapeHtml(currentWikidataId ?? currentParentWikidataId ?? ""),
+    PLACENAME: escapeHtml(loc?.placename ?? ""),
     PRIVATE_CHECKED: note.private ? "checked" : "",
     TITLE: escapeHtml(note.title),
     BODY: escapeHtml(note.body),
