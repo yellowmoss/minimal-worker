@@ -224,7 +224,24 @@ export default {
         if (!delOld.ok) return renderReviewNote(request, env, session.role, updated, delOld.error, 500);
       }
 
-      return Response.redirect(new URL(`/log/note?id=${encodeURIComponent(id)}`, request.url), 303);
+      return Response.redirect(new URL(`/log/new/added?id=${encodeURIComponent(id)}`, request.url), 303);
+    }
+
+    if (path === "/log/new/added") {
+      const session = await readSession(request, env);
+      if (!session) return Response.redirect(new URL("/log/index", request.url), 303);
+      if (request.method !== "GET") return new Response("Method not allowed", { status: 405 });
+
+      const id = String(url.searchParams.get("id") || "").trim().toLowerCase();
+      if (!/^[0-9a-z]{8}$/.test(id)) return new Response("Invalid note id", { status: 400 });
+
+      const found = await findNoteById(env, id);
+      if (!found) return new Response("Note not found", { status: 404 });
+      if (session.role !== "admin" && found.note.author !== session.role) {
+        return new Response("Forbidden", { status: 403 });
+      }
+
+      return renderNoteAdded(request, env, session.role, found.note.title);
     }
 
     if (path === "/log/location/new") {
@@ -704,6 +721,20 @@ async function renderReviewNote(request, env, role, note, status = "", httpStatu
     STATUS: status ? escapeHtml(status) : "",
   });
   return new Response(html, { status: httpStatus, headers: { "Content-Type": "text/html; charset=utf-8" } });
+}
+
+async function renderNoteAdded(request, env, role, title) {
+  const tpl = await loadTemplate(
+    request,
+    env,
+    "/note_added.html",
+    `<p><a href="/log/logout">logout</a> ({{ROLE}})</p><p>{{TITLE}} successfully added</p><p><a href="/log/new">add note</a><br><a href="/log/notes">view notes</a><br><a href="/log/recent">last 7 days</a></p>`
+  );
+  const html = render(tpl, {
+    ROLE: escapeHtml(role),
+    TITLE: escapeHtml(title),
+  });
+  return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8" } });
 }
 
 async function renderLocationNew(
