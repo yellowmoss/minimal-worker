@@ -104,44 +104,41 @@ export default {
 
       const noteIdParam = String(url.searchParams.get("note") || "").trim().toLowerCase();
       const noteId = /^[0-9a-z]{8}$/.test(noteIdParam) ? noteIdParam : "";
+      const linkedNote = noteId ? await findNoteById(env, noteId) : null;
+      const defaultParentWikidataId = linkedNote?.note?.wikidata_id || "";
 
       if (request.method === "GET") {
-        return renderLocationNew(request, env, session.role, noteId);
+        return renderLocationNew(request, env, session.role, noteId, defaultParentWikidataId);
       }
 
       if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
 
       const form = await request.formData();
       const id = String(form.get("id") || "").trim().toLowerCase();
-      const placename = String(form.get("placename") || "").trim();
+      const placename = String(form.get("placename") || "").trim() || null;
+      const wikidataId = normalizeWikidataId(form.get("wikidata_id"));
       const parentWikidataId = normalizeWikidataId(form.get("parent_wikidata_id"));
       const plusCode = String(form.get("plus_code") || "").trim() || null;
       const lat = parseOptionalCoord(form.get("lat"));
       const lon = parseOptionalCoord(form.get("lon"));
 
-      if (!/^[0-9a-z]{8}$/.test(id) || !placename || !parentWikidataId) {
-        return renderLocationNew(
-          request,
-          env,
-          session.role,
-          noteId,
-          "Valid 8-char uuid, placename, and parent Wikidata ID are required.",
-          400
-        );
+      if (!/^[0-9a-z]{8}$/.test(id)) {
+        return renderLocationNew(request, env, session.role, noteId, defaultParentWikidataId, "Invalid location UUID.", 400);
       }
       if (lat === "invalid" || lon === "invalid") {
-        return renderLocationNew(request, env, session.role, noteId, "Invalid lat/lon value.", 400);
+        return renderLocationNew(request, env, session.role, noteId, defaultParentWikidataId, "Invalid lat/lon value.", 400);
       }
 
       const locPath = `${LOCATIONS_DIR}/${id}.json`;
       const existingLoc = await getJsonFile(env, locPath);
       if (existingLoc.exists) {
-        return renderLocationNew(request, env, session.role, noteId, "Location UUID already exists.", 409);
+        return renderLocationNew(request, env, session.role, noteId, defaultParentWikidataId, "Location UUID already exists.", 409);
       }
 
       const locationObj = {
         id,
         placename,
+        wikidata_id: wikidataId,
         parent_wikidata_id: parentWikidataId,
         plus_code: plusCode,
         lat,
@@ -151,23 +148,26 @@ export default {
 
       const putLoc = await putJsonFile(env, locPath, locationObj, null, `Create location ${id}`);
       if (!putLoc.ok) {
-        return renderLocationNew(request, env, session.role, noteId, putLoc.error, 500);
+        return renderLocationNew(request, env, session.role, noteId, defaultParentWikidataId, putLoc.error, 500);
       }
 
-      if (noteId) {
-        const foundNote = await findNoteById(env, noteId);
-        if (foundNote && (session.role === "admin" || foundNote.note.author === session.role)) {
-          const updatedNote = {
-            ...foundNote.note,
-            location_id: id,
-            wikidata_id: foundNote.note.wikidata_id || parentWikidataId,
-          };
-          await putJsonFile(env, foundNote.path, updatedNote, foundNote.sha, `Link location ${id} to note ${noteId}`);
-        }
+      if (linkedNote && (session.role === "admin" || linkedNote.note.author === session.role)) {
+        const updatedNote = {
+          ...linkedNote.note,
+          location_id: id,
+          wikidata_id: wikidataId || linkedNote.note.wikidata_id || parentWikidataId || null,
+        };
+        await putJsonFile(
+          env,
+          linkedNote.path,
+          updatedNote,
+          linkedNote.sha,
+          `Link location ${id} to note ${noteId}`
+        );
         return Response.redirect(new URL(`/log/note?id=${encodeURIComponent(noteId)}`, request.url), 303);
       }
 
-      return renderLocationNew(request, env, session.role, "", `Location ${id} saved.`, 200);
+      return renderLocationNew(request, env, session.role, "", "", `Location ${id} saved.`, 200);
     }
 
     if (path === "/log/notes") {
@@ -251,9 +251,34 @@ export default {
       let nextLocationId = found.note.location_id ?? null;
       if (!nextWikidataId) {
         nextLocationId = null;
-      } else if (nextWikidataId !== normalizeWikidataId(found.note.wikidata_id)) {
+      } else {
         const matchedLoc = await findLocationByWikidataId(env, nextWikidataId);
-        nextLocationId = matchedLoc ? matchedLoc.id : null;
+        if (matchedLoc) {
+          nextLocationId = matchedLoc.id;
+        } else {
+          const newLocId = generateBase36Id(8);
+          const locObj = {
+            id: newLocId,
+            placename: null,
+            wikidata_id: nextWikidataId,
+            parent_wikidata_id: null,
+            plus_code: null,
+            lat: null,
+            lon: null,
+            created_by: session.role,
+          };
+          const putLoc = await putJsonFile(
+            env,
+            `${LOCATIONS_DIR}/${newLocId}.json`,
+            locObj,
+            null,
+            `Create location ${newLocId} for ${nextWikidataId}`
+          );
+          if (!putLoc.ok) {
+            return renderEditNote(request, env, session.role, found.note, putLoc.error, 500);
+          }
+          nextLocationId = newLocId;
+        }
       }
 
       // Immutable fields (id, author, body) stay verbatim from disk
@@ -319,7 +344,13 @@ async function findLocationByWikidataId(env, wikidataId) {
   const target = normalizeWikidataId(wikidataId);
   if (!target) return null;
   const locs = await listLocations(env);
-  return locs.find((l) => normalizeWikidataId(l.parent_wikidata_id) === target) || null;
+  return (
+    locs.find(
+      (l) =>
+        normalizeWikidataId(l.wikidata_id) === target ||
+        normalizeWikidataId(l.parent_wikidata_id) === target
+    ) || null
+  );
 }
 
 function homeHref(role) {
@@ -533,11 +564,20 @@ async function renderNewNote(request, env, role, status = "", httpStatus = 200) 
   return new Response(html, { status: httpStatus, headers: { "Content-Type": "text/html; charset=utf-8" } });
 }
 
-async function renderLocationNew(request, env, role, noteId = "", status = "", httpStatus = 200) {
+async function renderLocationNew(
+  request,
+  env,
+  role,
+  noteId = "",
+  defaultParentWikidataId = "",
+  status = "",
+  httpStatus = 200
+) {
   const tpl = await loadTemplate(request, env, "/location_new.html", "");
   const html = render(tpl, {
     TOP_BAR: topBarHtml(role),
     NEW_LOC_ID: escapeHtml(generateBase36Id(8)),
+    DEFAULT_PARENT_WIKIDATA_ID: escapeHtml(defaultParentWikidataId),
     RETURN_QUERY: noteId ? `?note=${encodeURIComponent(noteId)}` : "",
     STATUS: status ? escapeHtml(status) : "",
   });
@@ -692,5 +732,3 @@ async function verifyRolePassword(role, input, env) {
   if (!secret) return false;
   return timingSafeEqual(await sha256(input), await sha256(secret));
 }
-
-

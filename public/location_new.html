@@ -10,11 +10,14 @@
     <input id="loc_id_display" type="text" value="{{NEW_LOC_ID}}" readonly style="width:100%;background:#f4f4f4" />
     <input type="hidden" name="id" value="{{NEW_LOC_ID}}" /><br><br>
 
-    <label for="placename">placename (required)</label><br>
-    <input id="placename" type="text" name="placename" required style="width:100%" /><br><br>
+    <label for="placename">placename (optional)</label><br>
+    <input id="placename" type="text" name="placename" style="width:100%" /><br><br>
 
-    <label for="parent_wikidata_id">parent wikidata id (required)</label><br>
-    <input id="parent_wikidata_id" type="text" name="parent_wikidata_id" placeholder="e.g. Q1342" pattern="[Qq]\d+" required style="width:100%" /><br><br>
+    <label for="wikidata_id">wikidata id (optional)</label><br>
+    <input id="wikidata_id" type="text" name="wikidata_id" placeholder="e.g. Q12345" style="width:100%" /><br><br>
+
+    <label for="parent_wikidata_id">parent wikidata id (optional)</label><br>
+    <input id="parent_wikidata_id" type="text" name="parent_wikidata_id" value="{{DEFAULT_PARENT_WIKIDATA_ID}}" placeholder="e.g. Q1342" style="width:100%" /><br><br>
 
     <label for="plus_code">Google Plus Code (optional)</label><br>
     <input id="plus_code" type="text" name="plus_code" style="width:100%" /><br><br>
