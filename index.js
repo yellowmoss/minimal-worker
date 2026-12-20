@@ -1,9 +1,9 @@
 const GITHUB_OWNER = "yellowmoss";
 const GITHUB_REPO = "minimal-worker-log";
 const GITHUB_BRANCH = "main";
-const LOG_PATH = "inbox.log";
+const NOTES_DIR = "notes";
 const COOKIE_NAME = "mw_session";
-const SESSION_MAX_AGE = 60 * 60 * 24 * 30; // 30 days
+const SESSION_MAX_AGE = 60 * 60 * 24 * 30;
 
 export default {
   async fetch(request, env) {
@@ -17,34 +17,21 @@ export default {
     if (path === "/log/logout") {
       return new Response(null, {
         status: 303,
-        headers: {
-          Location: "/log/index",
-          "Set-Cookie": clearSessionCookie(request),
-        },
+        headers: { Location: "/log/index", "Set-Cookie": clearSessionCookie(request) },
       });
     }
 
     if (path === "/log/login") {
-      if (request.method !== "POST") {
-        return new Response("Method not allowed", { status: 405 });
-      }
-
+      if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
       const form = await request.formData();
       const role = String(form.get("role") || "").trim();
       const password = String(form.get("password") || "");
-
-      if (role !== "user" && role !== "admin") {
-        return renderLogin(request, env, "Invalid role.", 400);
-      }
-
-      const ok = await verifyRolePassword(role, password, env);
-      if (!ok) {
+      if (role !== "user" && role !== "admin") return renderLogin(request, env, "Invalid role.", 400);
+      if (!(await verifyRolePassword(role, password, env))) {
         return renderLogin(request, env, "Invalid credentials.", 401, true);
       }
-
       const exp = Math.floor(Date.now() / 1000) + SESSION_MAX_AGE;
       const cookieValue = await signSession(role, exp, env);
-
       return new Response(null, {
         status: 303,
         headers: {
@@ -55,94 +42,175 @@ export default {
     }
 
     if (path === "/log/index") {
-      if (request.method !== "GET") {
-        return new Response("Method not allowed", { status: 405 });
-      }
+      if (request.method !== "GET") return new Response("Method not allowed", { status: 405 });
       return renderLogin(request, env);
     }
 
     if (path === "/log/admin" || path === "/log/user") {
-      const requiredRole = path === "/log/admin" ? "admin" : "user";
+      const role = path === "/log/admin" ? "admin" : "user";
       const session = await readSession(request, env);
-
-      if (!session || session.role !== requiredRole) {
+      if (!session || session.role !== role) {
         return Response.redirect(new URL("/log/index", request.url), 303);
       }
 
       if (request.method === "GET") {
-        return renderEntry(request, env, requiredRole);
+        const notes = await listNotes(env);
+        return renderEntry(request, env, role, notes);
       }
 
-      if (request.method !== "POST") {
-        return new Response("Method not allowed", { status: 405 });
-      }
+      if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
 
       const form = await request.formData();
-      const message = String(form.get("message") || "").trim();
-      if (!message) {
-        return renderEntry(request, env, requiredRole, "Log entry is required.", 400);
+      const date = String(form.get("date") || "").trim();
+      const id = String(form.get("id") || "").trim().toLowerCase();
+      const body = String(form.get("body") || "");
+
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^[0-9a-z]{8}$/.test(id) || !body.trim()) {
+        const notes = await listNotes(env);
+        return renderEntry(request, env, role, notes, "Invalid date, 8-char base36 id, or body.", 400);
       }
 
-      const result = await appendLogEntry(env, requiredRole, message);
-      return renderEntry(request, env, requiredRole, result.message, result.status);
+      const note = {
+        id,
+        date,
+        author: role,
+        title: extractTitle(body),
+        body,
+      };
+
+      const filePath = `${NOTES_DIR}/${date}-${id}.json`;
+      const existing = await getJsonFile(env, filePath);
+      if (existing.exists) {
+        const notes = await listNotes(env);
+        return renderEntry(request, env, role, notes, "Note ID already exists.", 409);
+      }
+
+      const put = await putJsonFile(env, filePath, note, null, `Create note ${id} by ${role}`);
+      const notes = await listNotes(env);
+      if (!put.ok) return renderEntry(request, env, role, notes, put.error, 500);
+      return renderEntry(request, env, role, notes, "Note created.", 200);
+    }
+
+    if (path === "/log/note") {
+      const session = await readSession(request, env);
+      if (!session) return Response.redirect(new URL("/log/index", request.url), 303);
+
+      const id = String(url.searchParams.get("id") || "").trim().toLowerCase();
+      if (!/^[0-9a-z]{8}$/.test(id)) return new Response("Invalid note id", { status: 400 });
+
+      const found = await findNoteById(env, id);
+      if (!found) return new Response("Note not found", { status: 404 });
+
+      const canEdit = session.role === "admin" || found.note.author === session.role;
+      if (!canEdit) return new Response("Forbidden", { status: 403 });
+
+      if (request.method === "GET") {
+        return renderEditTitle(request, env, session.role, found.note);
+      }
+
+      if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
+
+      const form = await request.formData();
+      const nextTitle = String(form.get("title") || "").trim();
+      if (!nextTitle) {
+        return renderEditTitle(request, env, session.role, found.note, "Title is required.", 400);
+      }
+
+      // Immutable fields (id, date, author, body) are preserved verbatim from disk
+      const updated = { ...found.note, title: nextTitle };
+      const put = await putJsonFile(
+        env,
+        found.path,
+        updated,
+        found.sha,
+        `Update title for note ${id}`
+      );
+      if (!put.ok) {
+        return renderEditTitle(request, env, session.role, found.note, put.error, 409);
+      }
+      return renderEditTitle(request, env, session.role, updated, "Title updated.", 200);
     }
 
     return new Response("Not found", { status: 404 });
   },
 };
 
-async function appendLogEntry(env, role, message) {
-  const ghHeaders = {
+function extractTitle(body) {
+  const firstPara = body.trim().split(/\r?\n\s*\r?\n/)[0] || "";
+  const lines = firstPara.split(/\r?\n/).slice(0, 15).map((l) => l.trim()).filter(Boolean);
+  return lines.join(" ").slice(0, 200) || "Untitled";
+}
+
+async function listNotes(env) {
+  const ghHeaders = githubHeaders(env);
+  const res = await fetch(
+    `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/contents/${NOTES_DIR}?ref=${encodeURIComponent(GITHUB_BRANCH)}`,
+    { headers: ghHeaders }
+  );
+  if (res.status === 404) return [];
+  if (!res.ok) return [];
+  const entries = await res.json();
+  if (!Array.isArray(entries)) return [];
+
+  const jsonFiles = entries.filter((e) => e.type === "file" && e.name.endsWith(".json"));
+  const notes = await Promise.all(
+    jsonFiles.map(async (f) => {
+      const file = await getJsonFile(env, f.path);
+      return file.exists ? file.note : null;
+    })
+  );
+  return notes.filter(Boolean).sort((a, b) => b.date.localeCompare(a.date));
+}
+
+async function findNoteById(env, id) {
+  const ghHeaders = githubHeaders(env);
+  const res = await fetch(
+    `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/contents/${NOTES_DIR}?ref=${encodeURIComponent(GITHUB_BRANCH)}`,
+    { headers: ghHeaders }
+  );
+  if (!res.ok) return null;
+  const entries = await res.json();
+  const match = Array.isArray(entries)
+    ? entries.find((e) => e.type === "file" && e.name.endsWith(`-${id}.json`))
+    : null;
+  if (!match) return null;
+  const file = await getJsonFile(env, match.path);
+  return file.exists ? { path: match.path, sha: file.sha, note: file.note } : null;
+}
+
+function githubHeaders(env) {
+  return {
     Authorization: `Bearer ${env.GITHUB_PAT}`,
     Accept: "application/vnd.github+json",
     "User-Agent": "cf-worker-role-gate",
     "X-GitHub-Api-Version": "2022-11-28",
   };
+}
 
-  const apiUrl = `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/contents/${encodePath(LOG_PATH)}`;
-  const line = `[${new Date().toISOString()}] (${role}) ${message}\n`;
+async function getJsonFile(env, path) {
+  const url = `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/contents/${encodePath(path)}?ref=${encodeURIComponent(GITHUB_BRANCH)}`;
+  const res = await fetch(url, { headers: githubHeaders(env) });
+  if (res.status === 404) return { exists: false };
+  if (!res.ok) return { exists: false };
+  const data = await res.json();
+  const raw = decodeBase64Utf8(data.content);
+  return { exists: true, sha: data.sha, note: JSON.parse(raw) };
+}
 
-  let lastErr = "";
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const getRes = await fetch(`${apiUrl}?ref=${encodeURIComponent(GITHUB_BRANCH)}`, {
-      headers: ghHeaders,
-    });
-
-    let current = "";
-    let sha;
-    if (getRes.ok) {
-      const data = await getRes.json();
-      sha = data.sha;
-      current = decodeBase64Utf8(data.content);
-    } else if (getRes.status !== 404) {
-      return {
-        status: 500,
-        message: `GitHub read error (${getRes.status}): ${await getRes.text()}`,
-      };
-    }
-
-    const putRes = await fetch(apiUrl, {
-      method: "PUT",
-      headers: { ...ghHeaders, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        message: `Append ${role} note`,
-        content: encodeBase64Utf8(current + line),
-        branch: GITHUB_BRANCH,
-        ...(sha ? { sha } : {}),
-      }),
-    });
-
-    if (putRes.ok) {
-      return { status: 200, message: "Appended & pushed." };
-    }
-
-    lastErr = `GitHub write error (${putRes.status}): ${await putRes.text()}`;
-    if (putRes.status !== 409 && putRes.status !== 422) {
-      break;
-    }
-  }
-
-  return { status: 500, message: lastErr };
+async function putJsonFile(env, path, obj, sha, message) {
+  const url = `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/contents/${encodePath(path)}`;
+  const res = await fetch(url, {
+    method: "PUT",
+    headers: { ...githubHeaders(env), "Content-Type": "application/json" },
+    body: JSON.stringify({
+      message,
+      content: encodeBase64Utf8(JSON.stringify(obj, null, 2) + "\n"),
+      branch: GITHUB_BRANCH,
+      ...(sha ? { sha } : {}),
+    }),
+  });
+  if (!res.ok) return { ok: false, error: `GitHub write error (${res.status}): ${await res.text()}` };
+  return { ok: true };
 }
 
 function encodePath(path) {
@@ -173,7 +241,7 @@ function render(html, vars) {
 }
 
 function escapeHtml(str) {
-  return str
+  return String(str)
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
@@ -182,26 +250,46 @@ function escapeHtml(str) {
 
 async function renderLogin(request, env, status = "", httpStatus = 200, clearCookie = false) {
   const res = await env.ASSETS.fetch(new Request(new URL("/login.html", request.url)));
-  const html = render(await res.text(), {
-    STATUS: status ? escapeHtml(status) : "",
-  });
+  const html = render(await res.text(), { STATUS: status ? escapeHtml(status) : "" });
   const headers = { "Content-Type": "text/html; charset=utf-8" };
   if (clearCookie) headers["Set-Cookie"] = clearSessionCookie(request);
   return new Response(html, { status: httpStatus, headers });
 }
 
-async function renderEntry(request, env, role, status = "", httpStatus = 200) {
+async function renderEntry(request, env, role, notes, status = "", httpStatus = 200) {
   const res = await env.ASSETS.fetch(new Request(new URL("/entry.html", request.url)));
+  const items = notes
+    .map((n) => {
+      const canEdit = role === "admin" || n.author === role;
+      const label = `${escapeHtml(n.date)} | <code>${escapeHtml(n.id)}</code> | ${escapeHtml(n.author)} | ${escapeHtml(n.title)}`;
+      return canEdit
+        ? `<li><a href="/log/note?id=${encodeURIComponent(n.id)}">[edit title] ${label}</a></li>`
+        : `<li>[read-only] ${label}</li>`;
+    })
+    .join("\n");
+
   const html = render(await res.text(), {
     ROLE: escapeHtml(role),
     ACTION: role === "admin" ? "/log/admin" : "/log/user",
-    LOG_PATH: escapeHtml(LOG_PATH),
+    STATUS: status ? escapeHtml(status) : "",
+    NOTES_LIST: items || "<li>No notes yet.</li>",
+  });
+  return new Response(html, { status: httpStatus, headers: { "Content-Type": "text/html; charset=utf-8" } });
+}
+
+async function renderEditTitle(request, env, role, note, status = "", httpStatus = 200) {
+  const res = await env.ASSETS.fetch(new Request(new URL("/edit_title.html", request.url)));
+  const html = render(await res.text(), {
+    ROLE: escapeHtml(role),
+    BACK_HREF: role === "admin" ? "/log/admin" : "/log/user",
+    ID: escapeHtml(note.id),
+    DATE: escapeHtml(note.date),
+    AUTHOR: escapeHtml(note.author),
+    TITLE: escapeHtml(note.title),
+    BODY: escapeHtml(note.body),
     STATUS: status ? escapeHtml(status) : "",
   });
-  return new Response(html, {
-    status: httpStatus,
-    headers: { "Content-Type": "text/html; charset=utf-8" },
-  });
+  return new Response(html, { status: httpStatus, headers: { "Content-Type": "text/html; charset=utf-8" } });
 }
 
 function parseCookies(request) {
@@ -220,39 +308,23 @@ function isHttps(request) {
 }
 
 function buildSessionCookie(request, value) {
-  const parts = [
-    `${COOKIE_NAME}=${value}`,
-    "Path=/",
-    `Max-Age=${SESSION_MAX_AGE}`,
-    "HttpOnly",
-    "SameSite=Lax",
-  ];
+  const parts = [`${COOKIE_NAME}=${value}`, "Path=/", `Max-Age=${SESSION_MAX_AGE}`, "HttpOnly", "SameSite=Lax"];
   if (isHttps(request)) parts.push("Secure");
   return parts.join("; ");
 }
 
 function clearSessionCookie(request) {
-  const parts = [
-    `${COOKIE_NAME}=`,
-    "Path=/",
-    "Max-Age=0",
-    "HttpOnly",
-    "SameSite=Lax",
-  ];
+  const parts = [`${COOKIE_NAME}=`, "Path=/", "Max-Age=0", "HttpOnly", "SameSite=Lax"];
   if (isHttps(request)) parts.push("Secure");
   return parts.join("; ");
 }
 
 async function getSigningKey(env) {
-  const material =
-    env.COOKIE_SECRET || `${env.ADMIN_PASSWORD || ""}\0${env.USER_PASSWORD || ""}`;
-  return crypto.subtle.importKey(
-    "raw",
-    new TextEncoder().encode(material),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign", "verify"]
-  );
+  const material = env.COOKIE_SECRET || `${env.ADMIN_PASSWORD || ""}\0${env.USER_PASSWORD || ""}`;
+  return crypto.subtle.importKey("raw", new TextEncoder().encode(material), { name: "HMAC", hash: "SHA-256" }, false, [
+    "sign",
+    "verify",
+  ]);
 }
 
 function toBase64Url(bytes) {
@@ -281,17 +353,10 @@ async function readSession(request, env) {
   if (!raw || !raw.includes(".")) return null;
   const [payload, sigB64] = raw.split(".", 2);
   if (!payload || !sigB64) return null;
-
   try {
     const key = await getSigningKey(env);
-    const ok = await crypto.subtle.verify(
-      "HMAC",
-      key,
-      fromBase64Url(sigB64),
-      new TextEncoder().encode(payload)
-    );
+    const ok = await crypto.subtle.verify("HMAC", key, fromBase64Url(sigB64), new TextEncoder().encode(payload));
     if (!ok) return null;
-
     const data = JSON.parse(new TextDecoder().decode(fromBase64Url(payload)));
     if (data.role !== "user" && data.role !== "admin") return null;
     if (typeof data.exp !== "number" || data.exp <= Math.floor(Date.now() / 1000)) return null;

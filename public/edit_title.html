@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="en">
+<body style="font-family:sans-serif;max-width:680px;margin:40px auto">
+  <p><a href="{{BACK_HREF}}">back</a> | <a href="/log/logout">logout</a> ({{ROLE}})</p>
+  <p>{{STATUS}}</p>
+
+  <p><strong>UUID:</strong> <code>{{ID}}</code><br>
+     <strong>Date:</strong> {{DATE}}<br>
+     <strong>Author:</strong> {{AUTHOR}}</p>
+
+  <form method="POST" action="/log/note?id={{ID}}">
+    <label for="title">edit title only</label><br><br>
+    <input id="title" type="text" name="title" value="{{TITLE}}" required style="width:100%" /><br><br>
+    <button type="submit">Save title</button>
+  </form>
+
+  <pre style="white-space:pre-wrap;background:#f4f4f4;padding:12px;margin-top:20px">{{BODY}}</pre>
+</body>
+</html>
