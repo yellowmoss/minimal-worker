@@ -4,20 +4,11 @@
   {{TOP_BAR}}
   <p>{{STATUS}}</p>
 
-  <form method="POST" action="/log/new">
-    <label for="date">date</label><br>
-    <input id="date" type="text" name="date" value="{{DEFAULT_DATE}}" pattern="\d{4}-\d{2}-\d{2}" required style="width:100%" /><br><br>
+  <form method="POST" action="/log/new" enctype="multipart/form-data">
+    <label for="file">text file</label><br>
+    <input id="file" type="file" name="file" accept=".txt,text/plain" required /><br><br>
 
-    <label for="uuid_display">uuid (8-char base36, read-only)</label><br>
-    <input id="uuid_display" type="text" value="{{DEFAULT_ID}}" readonly style="width:100%;background:#f4f4f4" />
-    <input type="hidden" name="id" value="{{DEFAULT_ID}}" /><br><br>
-
-    <label><input type="checkbox" name="private" value="1" {{PRIVATE_CHECKED}} /> private</label><br><br>
-
-    <label for="body">body</label><br>
-    <textarea id="body" name="body" rows="8" required style="width:100%"></textarea><br><br>
-
-    <button type="submit">Create note</button>
+    <button type="submit">upload</button>
   </form>
 </body>
 </html>

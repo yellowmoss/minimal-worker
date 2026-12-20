@@ -5,6 +5,7 @@ const NOTES_DIR = "notes";
 const LOCATIONS_DIR = "locations";
 const COOKIE_NAME = "mw_session";
 const SESSION_MAX_AGE = 60 * 60 * 24 * 30;
+const MAX_UPLOAD_BYTES = 256 * 1024;
 
 export default {
   async fetch(request, env) {
@@ -68,34 +69,162 @@ export default {
       if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
 
       const form = await request.formData();
-      const date = String(form.get("date") || "").trim();
-      const id = String(form.get("id") || "").trim().toLowerCase();
-      const isPrivate = form.get("private") === "1" || form.get("private") === "true";
-      const body = String(form.get("body") || "");
-
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^[0-9a-z]{8}$/.test(id) || !body.trim()) {
-        return renderNewNote(request, env, session.role, "Invalid date, 8-char base36 id, or body.", 400);
+      const file = form.get("file");
+      if (!file || typeof file.text !== "function") {
+        return renderNewNote(request, env, session.role, "Please choose a text file.", 400);
+      }
+      if (file.size === 0 || file.size > MAX_UPLOAD_BYTES) {
+        return renderNewNote(request, env, session.role, "File must be non-empty and under 256 KB.", 400);
       }
 
+      const body = await file.text();
+      if (!body.trim()) {
+        return renderNewNote(request, env, session.role, "Uploaded file is empty.", 400);
+      }
+
+      const id = generateBase36Id(8);
+      const date = todayUtcDate();
       const note = {
         id,
         date,
         author: session.role,
-        private: isPrivate,
+        private: true,
         location_id: null,
         wikidata_id: null,
         title: extractTitle(body),
         body,
       };
+
       const filePath = `${NOTES_DIR}/${date}-${id}.json`;
       const existing = await getJsonFile(env, filePath);
       if (existing.exists) {
-        return renderNewNote(request, env, session.role, "Note ID already exists.", 409);
+        return renderNewNote(request, env, session.role, "Note ID collision, try again.", 409);
       }
 
-      const put = await putJsonFile(env, filePath, note, null, `Create note ${id} by ${session.role}`);
+      const put = await putJsonFile(env, filePath, note, null, `Stage note ${id} by ${session.role}`);
       if (!put.ok) return renderNewNote(request, env, session.role, put.error, 500);
-      return renderNewNote(request, env, session.role, "Note created.", 200);
+
+      return Response.redirect(new URL(`/log/new/preview?id=${encodeURIComponent(id)}`, request.url), 303);
+    }
+
+    if (path === "/log/new/preview") {
+      const session = await readSession(request, env);
+      if (!session) return Response.redirect(new URL("/log/index", request.url), 303);
+      if (request.method !== "GET") return new Response("Method not allowed", { status: 405 });
+
+      const id = String(url.searchParams.get("id") || "").trim().toLowerCase();
+      if (!/^[0-9a-z]{8}$/.test(id)) return new Response("Invalid note id", { status: 400 });
+
+      const found = await findNoteById(env, id);
+      if (!found) return new Response("Note not found", { status: 404 });
+      if (session.role !== "admin" && found.note.author !== session.role) {
+        return new Response("Forbidden", { status: 403 });
+      }
+
+      return renderReviewNote(request, env, session.role, found.note);
+    }
+
+    if (path === "/log/new/cancel") {
+      const session = await readSession(request, env);
+      if (!session) return Response.redirect(new URL("/log/index", request.url), 303);
+      if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
+
+      const id = String(url.searchParams.get("id") || "").trim().toLowerCase();
+      if (!/^[0-9a-z]{8}$/.test(id)) return new Response("Invalid note id", { status: 400 });
+
+      const found = await findNoteById(env, id);
+      if (!found) return Response.redirect(new URL(homeHref(session.role), request.url), 303);
+      if (session.role !== "admin" && found.note.author !== session.role) {
+        return new Response("Forbidden", { status: 403 });
+      }
+
+      const del = await deleteFile(env, found.path, found.sha, `Cancel staged note ${id}`);
+      if (!del.ok) {
+        return renderReviewNote(request, env, session.role, found.note, del.error, 409);
+      }
+
+      return Response.redirect(new URL(homeHref(session.role), request.url), 303);
+    }
+
+    if (path === "/log/new/commit") {
+      const session = await readSession(request, env);
+      if (!session) return Response.redirect(new URL("/log/index", request.url), 303);
+      if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
+
+      const id = String(url.searchParams.get("id") || "").trim().toLowerCase();
+      if (!/^[0-9a-z]{8}$/.test(id)) return new Response("Invalid note id", { status: 400 });
+
+      const found = await findNoteById(env, id);
+      if (!found) return new Response("Note not found", { status: 404 });
+      if (session.role !== "admin" && found.note.author !== session.role) {
+        return new Response("Forbidden", { status: 403 });
+      }
+
+      const form = await request.formData();
+      const title = String(form.get("title") || "").trim() || found.note.title;
+      const date = String(form.get("date") || "").trim();
+      const isPrivate = form.get("private") === "1" || form.get("private") === "true";
+      const wikidataId = normalizeWikidataId(form.get("wikidata_id"));
+
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+        return renderReviewNote(request, env, session.role, found.note, "Invalid YYYY-MM-DD date.", 400);
+      }
+
+      let locationId = found.note.location_id ?? null;
+      if (wikidataId) {
+        const matched = await findLocationByWikidataId(env, wikidataId);
+        if (matched) {
+          locationId = matched.id;
+        } else {
+          const newLocId = generateBase36Id(8);
+          const locObj = {
+            id: newLocId,
+            placename: null,
+            wikidata_id: wikidataId,
+            parent_wikidata_id: null,
+            plus_code: null,
+            lat: null,
+            lon: null,
+            created_by: session.role,
+          };
+          const putLoc = await putJsonFile(
+            env,
+            `${LOCATIONS_DIR}/${newLocId}.json`,
+            locObj,
+            null,
+            `Create location ${newLocId} for ${wikidataId}`
+          );
+          if (!putLoc.ok) {
+            return renderReviewNote(request, env, session.role, found.note, putLoc.error, 500);
+          }
+          locationId = newLocId;
+        }
+      } else {
+        locationId = null;
+      }
+
+      // Immutable fields (id, author, body) stay verbatim from disk
+      const updated = {
+        ...found.note,
+        title,
+        date,
+        private: isPrivate,
+        wikidata_id: wikidataId,
+        location_id: locationId,
+      };
+      const nextPath = `${NOTES_DIR}/${date}-${id}.json`;
+
+      if (nextPath === found.path) {
+        const put = await putJsonFile(env, found.path, updated, found.sha, `Commit note ${id}`);
+        if (!put.ok) return renderReviewNote(request, env, session.role, found.note, put.error, 409);
+      } else {
+        const putNew = await putJsonFile(env, nextPath, updated, null, `Move note ${id} to ${date}`);
+        if (!putNew.ok) return renderReviewNote(request, env, session.role, found.note, putNew.error, 409);
+        const delOld = await deleteFile(env, found.path, found.sha, `Remove staged path for note ${id}`);
+        if (!delOld.ok) return renderReviewNote(request, env, session.role, updated, delOld.error, 500);
+      }
+
+      return Response.redirect(new URL(`/log/note?id=${encodeURIComponent(id)}`, request.url), 303);
     }
 
     if (path === "/log/location/new") {
@@ -556,9 +685,22 @@ async function renderNewNote(request, env, role, status = "", httpStatus = 200) 
   const tpl = await loadTemplate(request, env, "/new_note.html", "");
   const html = render(tpl, {
     TOP_BAR: topBarHtml(role),
-    DEFAULT_DATE: escapeHtml(todayUtcDate()),
-    DEFAULT_ID: escapeHtml(generateBase36Id(8)),
-    PRIVATE_CHECKED: "checked",
+    STATUS: status ? escapeHtml(status) : "",
+  });
+  return new Response(html, { status: httpStatus, headers: { "Content-Type": "text/html; charset=utf-8" } });
+}
+
+async function renderReviewNote(request, env, role, note, status = "", httpStatus = 200) {
+  const tpl = await loadTemplate(request, env, "/review_note.html", "");
+  const html = render(tpl, {
+    TOP_BAR: topBarHtml(role),
+    ID: escapeHtml(note.id),
+    AUTHOR: escapeHtml(note.author),
+    TITLE: escapeHtml(note.title),
+    DATE: escapeHtml(note.date),
+    WIKIDATA_ID: escapeHtml(note.wikidata_id ?? ""),
+    PRIVATE_CHECKED: note.private ? "checked" : "",
+    BODY: escapeHtml(note.body),
     STATUS: status ? escapeHtml(status) : "",
   });
   return new Response(html, { status: httpStatus, headers: { "Content-Type": "text/html; charset=utf-8" } });

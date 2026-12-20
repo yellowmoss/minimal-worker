@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<body style="font-family:sans-serif;max-width:680px;margin:40px auto">
+  {{TOP_BAR}}
+  <h1>Preview &amp; metadata</h1>
+  <p>{{STATUS}}</p>
+
+  <p><strong>UUID:</strong> <code>{{ID}}</code> (immutable)<br>
+     <strong>Author:</strong> {{AUTHOR}} (immutable)</p>
+
+  <form method="POST" action="/log/new/commit?id={{ID}}">
+    <label for="title">title</label><br>
+    <input id="title" type="text" name="title" value="{{TITLE}}" required style="width:100%" /><br><br>
+
+    <label for="date">date</label><br>
+    <input id="date" type="text" name="date" value="{{DATE}}" pattern="\d{4}-\d{2}-\d{2}" required style="width:100%" /><br><br>
+
+    <label for="wikidata_id">wikidata id (optional)</label><br>
+    <input id="wikidata_id" type="text" name="wikidata_id" value="{{WIKIDATA_ID}}" placeholder="e.g. Q1342" style="width:70%" />
+    <a href="/log/location/new?note={{ID}}" style="margin-left:10px">add new</a><br><br>
+
+    <label><input type="checkbox" name="private" value="1" {{PRIVATE_CHECKED}} /> private</label><br><br>
+
+    <button type="submit">Submit note</button>
+  </form>
+
+  <form method="POST" action="/log/new/cancel?id={{ID}}" style="margin-top:12px">
+    <button type="submit">Cancel</button>
+  </form>
+
+  <pre style="white-space:pre-wrap;background:#f4f4f4;padding:12px;margin-top:20px">{{BODY}}</pre>
+</body>
+</html>
