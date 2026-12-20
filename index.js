@@ -4,6 +4,7 @@ const GITHUB_BRANCH = "main";
 const NOTES_DIR = "notes";
 const COOKIE_NAME = "mw_session";
 const SESSION_MAX_AGE = 60 * 60 * 24 * 30;
+const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
 export default {
   async fetch(request, env) {
@@ -46,6 +47,15 @@ export default {
       return renderLogin(request, env);
     }
 
+    if (path === "/log/recent") {
+      const session = await readSession(request, env);
+      if (!session) return Response.redirect(new URL("/log/index", request.url), 303);
+      if (request.method !== "GET") return new Response("Method not allowed", { status: 405 });
+
+      const notes = (await listNotes(env)).filter((n) => isWithinLastDays(n.date, 7));
+      return renderRecent(request, env, session.role, notes);
+    }
+
     if (path === "/log/admin" || path === "/log/user") {
       const role = path === "/log/admin" ? "admin" : "user";
       const session = await readSession(request, env);
@@ -70,14 +80,7 @@ export default {
         return renderEntry(request, env, role, notes, "Invalid date, 8-char base36 id, or body.", 400);
       }
 
-      const note = {
-        id,
-        date,
-        author: role,
-        title: extractTitle(body),
-        body,
-      };
-
+      const note = { id, date, author: role, title: extractTitle(body), body };
       const filePath = `${NOTES_DIR}/${date}-${id}.json`;
       const existing = await getJsonFile(env, filePath);
       if (existing.exists) {
@@ -102,13 +105,15 @@ export default {
       if (!found) return new Response("Note not found", { status: 404 });
 
       const canEdit = session.role === "admin" || found.note.author === session.role;
-      if (!canEdit) return new Response("Forbidden", { status: 403 });
 
       if (request.method === "GET") {
-        return renderEditTitle(request, env, session.role, found.note);
+        return canEdit
+          ? renderEditTitle(request, env, session.role, found.note)
+          : renderViewNote(request, env, session.role, found.note);
       }
 
       if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
+      if (!canEdit) return new Response("Forbidden", { status: 403 });
 
       const form = await request.formData();
       const nextTitle = String(form.get("title") || "").trim();
@@ -116,15 +121,8 @@ export default {
         return renderEditTitle(request, env, session.role, found.note, "Title is required.", 400);
       }
 
-      // Immutable fields (id, date, author, body) are preserved verbatim from disk
       const updated = { ...found.note, title: nextTitle };
-      const put = await putJsonFile(
-        env,
-        found.path,
-        updated,
-        found.sha,
-        `Update title for note ${id}`
-      );
+      const put = await putJsonFile(env, found.path, updated, found.sha, `Update title for note ${id}`);
       if (!put.ok) {
         return renderEditTitle(request, env, session.role, found.note, put.error, 409);
       }
@@ -135,6 +133,26 @@ export default {
   },
 };
 
+function isWithinLastDays(dateStr, days) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dateStr || ""))) return false;
+  const parsed = Date.parse(`${dateStr}T00:00:00Z`);
+  if (Number.isNaN(parsed)) return false;
+  const now = Date.now();
+  return parsed >= now - days * 24 * 60 * 60 * 1000 && parsed <= now + 24 * 60 * 60 * 1000;
+}
+
+function formatNoteLinks(notes, role) {
+  if (!notes.length) return "<li>No notes.</li>";
+  return notes
+    .map((n) => {
+      const canEdit = role === "admin" || n.author === role;
+      const mode = canEdit ? "edit title" : "view";
+      const meta = `${escapeHtml(n.date)} | <code>${escapeHtml(n.id)}</code> | ${escapeHtml(n.author)} | ${escapeHtml(n.title)}`;
+      return `<li><a href="/log/note?id=${encodeURIComponent(n.id)}">[${mode}] ${meta}</a></li>`;
+    })
+    .join("\n");
+}
+
 function extractTitle(body) {
   const firstPara = body.trim().split(/\r?\n\s*\r?\n/)[0] || "";
   const lines = firstPara.split(/\r?\n/).slice(0, 15).map((l) => l.trim()).filter(Boolean);
@@ -142,12 +160,10 @@ function extractTitle(body) {
 }
 
 async function listNotes(env) {
-  const ghHeaders = githubHeaders(env);
   const res = await fetch(
     `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/contents/${NOTES_DIR}?ref=${encodeURIComponent(GITHUB_BRANCH)}`,
-    { headers: ghHeaders }
+    { headers: githubHeaders(env) }
   );
-  if (res.status === 404) return [];
   if (!res.ok) return [];
   const entries = await res.json();
   if (!Array.isArray(entries)) return [];
@@ -163,10 +179,9 @@ async function listNotes(env) {
 }
 
 async function findNoteById(env, id) {
-  const ghHeaders = githubHeaders(env);
   const res = await fetch(
     `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/contents/${NOTES_DIR}?ref=${encodeURIComponent(GITHUB_BRANCH)}`,
-    { headers: ghHeaders }
+    { headers: githubHeaders(env) }
   );
   if (!res.ok) return null;
   const entries = await res.json();
@@ -190,11 +205,9 @@ function githubHeaders(env) {
 async function getJsonFile(env, path) {
   const url = `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/contents/${encodePath(path)}?ref=${encodeURIComponent(GITHUB_BRANCH)}`;
   const res = await fetch(url, { headers: githubHeaders(env) });
-  if (res.status === 404) return { exists: false };
   if (!res.ok) return { exists: false };
   const data = await res.json();
-  const raw = decodeBase64Utf8(data.content);
-  return { exists: true, sha: data.sha, note: JSON.parse(raw) };
+  return { exists: true, sha: data.sha, note: JSON.parse(decodeBase64Utf8(data.content)) };
 }
 
 async function putJsonFile(env, path, obj, sha, message) {
@@ -258,23 +271,37 @@ async function renderLogin(request, env, status = "", httpStatus = 200, clearCoo
 
 async function renderEntry(request, env, role, notes, status = "", httpStatus = 200) {
   const res = await env.ASSETS.fetch(new Request(new URL("/entry.html", request.url)));
-  const items = notes
-    .map((n) => {
-      const canEdit = role === "admin" || n.author === role;
-      const label = `${escapeHtml(n.date)} | <code>${escapeHtml(n.id)}</code> | ${escapeHtml(n.author)} | ${escapeHtml(n.title)}`;
-      return canEdit
-        ? `<li><a href="/log/note?id=${encodeURIComponent(n.id)}">[edit title] ${label}</a></li>`
-        : `<li>[read-only] ${label}</li>`;
-    })
-    .join("\n");
-
   const html = render(await res.text(), {
     ROLE: escapeHtml(role),
     ACTION: role === "admin" ? "/log/admin" : "/log/user",
     STATUS: status ? escapeHtml(status) : "",
-    NOTES_LIST: items || "<li>No notes yet.</li>",
+    NOTES_LIST: formatNoteLinks(notes, role),
   });
   return new Response(html, { status: httpStatus, headers: { "Content-Type": "text/html; charset=utf-8" } });
+}
+
+async function renderRecent(request, env, role, notes) {
+  const res = await env.ASSETS.fetch(new Request(new URL("/recent.html", request.url)));
+  const html = render(await res.text(), {
+    ROLE: escapeHtml(role),
+    BACK_HREF: role === "admin" ? "/log/admin" : "/log/user",
+    NOTES_LIST: formatNoteLinks(notes, role),
+  });
+  return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8" } });
+}
+
+async function renderViewNote(request, env, role, note) {
+  const res = await env.ASSETS.fetch(new Request(new URL("/view_note.html", request.url)));
+  const html = render(await res.text(), {
+    ROLE: escapeHtml(role),
+    BACK_HREF: role === "admin" ? "/log/admin" : "/log/user",
+    ID: escapeHtml(note.id),
+    DATE: escapeHtml(note.date),
+    AUTHOR: escapeHtml(note.author),
+    TITLE: escapeHtml(note.title),
+    BODY: escapeHtml(note.body),
+  });
+  return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8" } });
 }
 
 async function renderEditTitle(request, env, role, note, status = "", httpStatus = 200) {
