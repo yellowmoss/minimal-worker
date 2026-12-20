@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html lang="en">
+<body style="font-family:sans-serif;max-width:680px;margin:40px auto">
+  {{TOP_BAR}}
+  <h1>{{HEADING}}</h1>
+  <p>{{STATUS}}</p>
+
+  <form method="POST" action="/log/location/wikidata{{QUERY_STRING}}">
+    <label for="wikidata_id">add wikidata id</label><br>
+    <input id="wikidata_id" type="text" name="wikidata_id" value="{{WIKIDATA_ID}}" placeholder="e.g. Q1342" pattern="[Qq]\d+" required style="width:100%" /><br><br>
+
+    <label><input type="checkbox" name="add_details" value="1" /> add details</label><br><br>
+
+    <button type="submit">Continue</button>
+  </form>
+</body>
+</html>
