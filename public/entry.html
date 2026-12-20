@@ -6,10 +6,13 @@
 
   <form method="POST" action="{{ACTION}}">
     <label for="date">date</label><br>
-    <input id="date" type="text" name="date" placeholder="2026-12-20" required style="width:100%" /><br><br>
+    <input id="date" type="text" name="date" value="{{DEFAULT_DATE}}" pattern="\d{4}-\d{2}-\d{2}" required style="width:100%" /><br><br>
 
-    <label for="id">id (8-char base36)</label><br>
-    <input id="id" type="text" name="id" pattern="[0-9a-z]{8}" maxlength="8" required style="width:100%" /><br><br>
+    <label for="uuid_display">uuid (8-char base36, read-only)</label><br>
+    <input id="uuid_display" type="text" value="{{DEFAULT_ID}}" readonly style="width:100%;background:#f4f4f4" />
+    <input type="hidden" name="id" value="{{DEFAULT_ID}}" /><br><br>
+
+    <label><input type="checkbox" name="private" value="1" {{PRIVATE_CHECKED}} /> private</label><br><br>
 
     <label for="body">body</label><br>
     <textarea id="body" name="body" rows="8" required style="width:100%"></textarea><br><br>

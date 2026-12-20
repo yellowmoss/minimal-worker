@@ -4,7 +4,6 @@ const GITHUB_BRANCH = "main";
 const NOTES_DIR = "notes";
 const COOKIE_NAME = "mw_session";
 const SESSION_MAX_AGE = 60 * 60 * 24 * 30;
-const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
 export default {
   async fetch(request, env) {
@@ -73,6 +72,7 @@ export default {
       const form = await request.formData();
       const date = String(form.get("date") || "").trim();
       const id = String(form.get("id") || "").trim().toLowerCase();
+      const isPrivate = form.get("private") === "1" || form.get("private") === "true";
       const body = String(form.get("body") || "");
 
       if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^[0-9a-z]{8}$/.test(id) || !body.trim()) {
@@ -80,7 +80,15 @@ export default {
         return renderEntry(request, env, role, notes, "Invalid date, 8-char base36 id, or body.", 400);
       }
 
-      const note = { id, date, author: role, title: extractTitle(body), body };
+      const note = {
+        id,
+        date,
+        author: role,
+        private: isPrivate,
+        title: extractTitle(body),
+        body,
+      };
+
       const filePath = `${NOTES_DIR}/${date}-${id}.json`;
       const existing = await getJsonFile(env, filePath);
       if (existing.exists) {
@@ -104,6 +112,10 @@ export default {
       const found = await findNoteById(env, id);
       if (!found) return new Response("Note not found", { status: 404 });
 
+      const notePrivate = Boolean(found.note.private);
+      const canView = session.role === "admin" || found.note.author === session.role || !notePrivate;
+      if (!canView) return new Response("Forbidden", { status: 403 });
+
       const canEdit = session.role === "admin" || found.note.author === session.role;
 
       if (request.method === "GET") {
@@ -121,6 +133,7 @@ export default {
         return renderEditTitle(request, env, session.role, found.note, "Title is required.", 400);
       }
 
+      // Immutable fields (id, date, author, private, body) are preserved verbatim
       const updated = { ...found.note, title: nextTitle };
       const put = await putJsonFile(env, found.path, updated, found.sha, `Update title for note ${id}`);
       if (!put.ok) {
@@ -133,24 +146,46 @@ export default {
   },
 };
 
-function isWithinLastDays(dateStr, days) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dateStr || ""))) return false;
-  const parsed = Date.parse(`${dateStr}T00:00:00Z`);
-  if (Number.isNaN(parsed)) return false;
-  const now = Date.now();
-  return parsed >= now - days * 24 * 60 * 60 * 1000 && parsed <= now + 24 * 60 * 60 * 1000;
+function todayUtcDate() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function generateBase36Id(length = 8) {
+  const bytes = new Uint8Array(length);
+  crypto.getRandomValues(bytes);
+  const alphabet = "0123456789abcdefghijklmnopqrstuvwxyz";
+  let out = "";
+  for (let i = 0; i < length; i++) out += alphabet[bytes[i] % 36];
+  return out;
 }
 
 function formatNoteLinks(notes, role) {
   if (!notes.length) return "<li>No notes.</li>";
   return notes
     .map((n) => {
-      const canEdit = role === "admin" || n.author === role;
+      const isPrivate = Boolean(n.private);
+      const isOwner = n.author === role;
+      const isAdmin = role === "admin";
+      const canEdit = isAdmin || isOwner;
+      const canView = isAdmin || isOwner || !isPrivate;
+      const privTag = isPrivate ? "private" : "public";
+      const meta = `${escapeHtml(n.date)} | <code>${escapeHtml(n.id)}</code> | ${escapeHtml(n.author)} | ${privTag} | ${escapeHtml(n.title)}`;
+
+      if (!canView) {
+        return `<li>[hidden] ${meta}</li>`;
+      }
       const mode = canEdit ? "edit title" : "view";
-      const meta = `${escapeHtml(n.date)} | <code>${escapeHtml(n.id)}</code> | ${escapeHtml(n.author)} | ${escapeHtml(n.title)}`;
       return `<li><a href="/log/note?id=${encodeURIComponent(n.id)}">[${mode}] ${meta}</a></li>`;
     })
     .join("\n");
+}
+
+function isWithinLastDays(dateStr, days) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dateStr || ""))) return false;
+  const parsed = Date.parse(`${dateStr}T00:00:00Z`);
+  if (Number.isNaN(parsed)) return false;
+  const now = Date.now();
+  return parsed >= now - days * 24 * 60 * 60 * 1000 && parsed <= now + 24 * 60 * 60 * 1000;
 }
 
 function extractTitle(body) {
@@ -274,6 +309,9 @@ async function renderEntry(request, env, role, notes, status = "", httpStatus = 
   const html = render(await res.text(), {
     ROLE: escapeHtml(role),
     ACTION: role === "admin" ? "/log/admin" : "/log/user",
+    DEFAULT_DATE: escapeHtml(todayUtcDate()),
+    DEFAULT_ID: escapeHtml(generateBase36Id(8)),
+    PRIVATE_CHECKED: "checked",
     STATUS: status ? escapeHtml(status) : "",
     NOTES_LIST: formatNoteLinks(notes, role),
   });
@@ -298,6 +336,7 @@ async function renderViewNote(request, env, role, note) {
     ID: escapeHtml(note.id),
     DATE: escapeHtml(note.date),
     AUTHOR: escapeHtml(note.author),
+    PRIVATE: note.private ? "true" : "false",
     TITLE: escapeHtml(note.title),
     BODY: escapeHtml(note.body),
   });
@@ -312,6 +351,7 @@ async function renderEditTitle(request, env, role, note, status = "", httpStatus
     ID: escapeHtml(note.id),
     DATE: escapeHtml(note.date),
     AUTHOR: escapeHtml(note.author),
+    PRIVATE: note.private ? "true" : "false",
     TITLE: escapeHtml(note.title),
     BODY: escapeHtml(note.body),
     STATUS: status ? escapeHtml(status) : "",
